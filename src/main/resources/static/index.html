@@ -1,0 +1,410 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Cinematic BGM Note Generator</title>
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=Cinzel:wght@500;700&family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet">
+    <link rel="stylesheet" href="/css/styles.css">
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/tone/14.8.49/Tone.js"></script>
+</head>
+<body>
+<div class="app-shell">
+    <!-- Top Header -->
+    <header class="topbar">
+        <div class="brand">
+            <div class="brand-emblem" aria-hidden="true">♪</div>
+            <div>
+                <h1>Cinematic BGM Note Generator</h1>
+                <p class="subtitle">Multi-Track Orchestral Sketch Engine &bull; Tone.js Studio</p>
+            </div>
+        </div>
+
+        <div class="topbar-actions">
+            <button id="btn-history-toggle" class="btn btn-ghost hidden" type="button">
+                <span>History</span>
+                <span id="history-count-badge" class="badge">0</span>
+            </button>
+
+            <div id="auth-user-pill" class="user-pill hidden">
+                <span class="user-dot"></span>
+                <span id="auth-username-label">Composer</span>
+                <button id="btn-logout" class="btn btn-xs btn-ghost" type="button">Sign Out</button>
+            </div>
+
+            <button id="btn-open-auth" class="btn btn-primary" type="button">Sign In / Register</button>
+        </div>
+    </header>
+
+    <!-- Main Studio Grid -->
+    <main class="studio-grid">
+        <!-- Left Sidebar: Engine Parameters -->
+        <aside class="panel controls-panel">
+            <div class="panel-header">
+                <h2>Composition Parameters</h2>
+                <span class="engine-tag">CinematicBGMEngine</span>
+            </div>
+
+            <form id="generate-form" novalidate>
+                <div class="form-group">
+                    <label for="input-title">Cue Title <span class="muted">(optional)</span></label>
+                    <input id="input-title" type="text" maxlength="120" placeholder="e.g., Horizon Overture">
+                </div>
+
+                <div class="form-group">
+                    <div class="label-row">
+                        <label for="input-notes">12 Note Pool</label>
+                        <span id="notes-validation-pill" class="validation-pill valid">12/12 &bull; 6 pitch classes</span>
+                    </div>
+                    <input id="input-notes" type="text" value="C D E G A B C D E G A B"
+                           placeholder="C D E G A B C D E G A B" required>
+                    <div class="preset-chips" id="note-presets">
+                        <button type="button" class="chip" data-notes="C D E G A B C D E G A B">Engine Default</button>
+                        <button type="button" class="chip" data-notes="A B C D E F G A B C D E">A Minor</button>
+                        <button type="button" class="chip" data-notes="D E F G A B C D E F G A">D Dorian</button>
+                        <button type="button" class="chip" data-notes="C# D E F# G# A B C# D E F# G#">C# Phrygian</button>
+                        <button type="button" class="chip" data-notes="F G A B C D E F G A B C">F Lydian</button>
+                    </div>
+                </div>
+
+                <div class="form-row-2">
+                    <div class="form-group">
+                        <div class="label-row">
+                            <label for="input-bpm">Tempo (BPM)</label>
+                            <span id="bpm-readout" class="mono-val">82</span>
+                        </div>
+                        <input id="input-bpm-range" type="range" min="30" max="240" value="82">
+                        <input id="input-bpm" type="number" min="30" max="240" value="82" required>
+                    </div>
+
+                    <div class="form-group">
+                        <label for="input-bars">Bars <span class="muted">(4–32)</span></label>
+                        <input id="input-bars" type="number" min="4" max="32" value="8" required>
+                    </div>
+                </div>
+
+                <div class="form-group">
+                    <label>Mood Profile</label>
+                    <div class="mood-grid" id="mood-selector">
+                        <button type="button" class="mood-btn active" data-mood="EMOTIONAL">Emotional</button>
+                        <button type="button" class="mood-btn" data-mood="ROMANTIC">Romantic</button>
+                        <button type="button" class="mood-btn" data-mood="SAD">Sad</button>
+                        <button type="button" class="mood-btn" data-mood="DARK">Dark</button>
+                        <button type="button" class="mood-btn" data-mood="HOPEFUL">Hopeful</button>
+                        <button type="button" class="mood-btn" data-mood="EPIC">Epic</button>
+                    </div>
+                    <input id="input-mood" type="hidden" value="EMOTIONAL">
+                </div>
+
+                <div class="form-group">
+                    <label for="input-count">Compositions to Generate <span class="muted">(1–100)</span></label>
+                    <input id="input-count" type="number" min="1" max="100" value="100" required>
+                </div>
+
+                <div class="divider"></div>
+
+                <div class="section-title-row">
+                    <h3>Motif Development</h3>
+                    <label class="switch">
+                        <input id="input-motif-enabled" type="checkbox" checked>
+                        <span class="slider"></span>
+                    </label>
+                </div>
+
+                <div id="motif-options" class="form-row-2">
+                    <div class="form-group">
+                        <label for="input-motif-length">Motif Length <span class="muted">(1–8)</span></label>
+                        <input id="input-motif-length" type="number" min="1" max="8" value="4" required>
+                    </div>
+
+                    <div class="form-group">
+                        <label for="input-motif-variation">Variation</label>
+                        <select id="input-motif-variation">
+                            <option value="0">0 &ndash; Subtle</option>
+                            <option value="1">1 &ndash; Moderate</option>
+                            <option value="2" selected>2 &ndash; Strong</option>
+                        </select>
+                    </div>
+                </div>
+
+                <div class="divider"></div>
+
+                <h3>Orchestration Tracks</h3>
+                <div class="track-toggles">
+                    <label class="track-check locked" title="Piano Lead is always generated by the engine">
+                        <input type="checkbox" checked disabled>
+                        <span class="dot dot-piano"></span>
+                        <span>Piano (Lead)</span>
+                        <small>Always On</small>
+                    </label>
+                    <label class="track-check">
+                        <input id="input-add-strings" type="checkbox" checked>
+                        <span class="dot dot-strings"></span>
+                        <span>Strings</span>
+                        <small>Bar 2+</small>
+                    </label>
+                    <label class="track-check">
+                        <input id="input-add-cello" type="checkbox" checked>
+                        <span class="dot dot-cello"></span>
+                        <span>Cello</span>
+                        <small>Counter</small>
+                    </label>
+                    <label class="track-check">
+                        <input id="input-add-pads" type="checkbox" checked>
+                        <span class="dot dot-pad"></span>
+                        <span>Pad</span>
+                        <small>Warm Triad</small>
+                    </label>
+                    <label class="track-check">
+                        <input id="input-add-bass" type="checkbox" checked>
+                        <span class="dot dot-bass"></span>
+                        <span>Bass</span>
+                        <small>Contrabass</small>
+                    </label>
+                </div>
+
+                <div id="form-error" class="alert alert-error hidden"></div>
+
+                <button id="btn-generate" class="btn btn-primary btn-block btn-lg" type="submit">
+                    <span class="btn-label">Compose &amp; Save Score</span>
+                </button>
+
+                <div id="generation-progress" class="generation-progress hidden" aria-live="polite">
+                    <div class="progress-header">
+                        <span id="generation-progress-label">Generating 0/100...</span>
+                        <span id="generation-progress-pct" class="mono-val">0%</span>
+                    </div>
+                    <div class="progress-track">
+                        <div id="generation-progress-fill" class="progress-fill" style="width: 0%;"></div>
+                    </div>
+                </div>
+            </form>
+        </aside>
+
+        <!-- Main Workspace -->
+        <section class="workspace-column">
+            <!-- Empty State when no composition loaded -->
+            <div id="empty-stage" class="panel empty-stage">
+                <div class="empty-icon">&#119070;</div>
+                <h2>Ready to Score</h2>
+                <p>Configure your 12-note scale, tempo, mood, motif rules, and orchestral tracks on the left, then compose a new cue.</p>
+                <p id="auth-hint" class="muted">Sign in or create an account to generate, save to MySQL history, and export MIDI / MusicXML.</p>
+            </div>
+
+            <!-- Active Composition Stage -->
+            <div id="active-stage" class="hidden">
+                <!-- Batch Results List (selectable compositions with per-item playback & exports) -->
+                <div id="batch-bar" class="panel batch-bar hidden">
+                    <div class="batch-header">
+                        <div class="batch-title-group">
+                            <span class="batch-label">Generated Compositions</span>
+                            <span id="batch-count-badge" class="badge">0 / 0</span>
+                        </div>
+                        <input id="batch-filter" class="batch-filter-input" type="search" placeholder="Filter batch by # or title...">
+                    </div>
+                    <div id="batch-pills" class="batch-list"></div>
+                </div>
+
+                <!-- Cue Header + Exports -->
+                <div class="panel cue-header-panel">
+                    <div class="cue-meta">
+                        <div class="cue-title-row">
+                            <h2 id="cue-title">Cinematic_00001</h2>
+                            <span id="cue-mood-badge" class="mood-badge">EMOTIONAL</span>
+                        </div>
+                        <div class="cue-stats">
+                            <span id="stat-bpm">82 BPM</span>
+                            <span>&bull;</span>
+                            <span id="stat-bars">8 Bars (4/4)</span>
+                            <span>&bull;</span>
+                            <span id="stat-duration">23.4s</span>
+                            <span>&bull;</span>
+                            <span id="stat-notes">0 Notes</span>
+                            <span>&bull;</span>
+                            <span id="stat-stem" class="mono-val">Cinematic_00001</span>
+                        </div>
+                    </div>
+
+                    <div class="export-actions">
+                        <button id="btn-export-midi" class="btn btn-secondary" type="button" title="Download Multi-Track MIDI (.mid)">
+                            Export MIDI (.mid)
+                        </button>
+                        <button id="btn-export-xml" class="btn btn-secondary" type="button" title="Download Lead Melody MusicXML (.musicxml)">
+                            Export MusicXML
+                        </button>
+                    </div>
+                </div>
+
+                <!-- Audio Transport & Mixer -->
+                <div class="panel transport-panel">
+                    <div class="transport-row">
+                        <div class="transport-buttons">
+                            <button id="btn-play" class="btn btn-primary" type="button">&#9654; Play</button>
+                            <button id="btn-pause" class="btn btn-secondary" type="button" disabled>&#10074;&#10074; Pause</button>
+                            <button id="btn-resume" class="btn btn-secondary" type="button" disabled>&#9654; Resume</button>
+                            <button id="btn-stop" class="btn btn-ghost" type="button" disabled>&#9632; Stop</button>
+                            <label class="loop-toggle">
+                                <input id="chk-loop" type="checkbox">
+                                <span>Loop</span>
+                            </label>
+                        </div>
+
+                        <div class="transport-clock">
+                            <span id="playback-state-badge" class="state-pill">STOPPED</span>
+                            <span id="playback-position" class="mono-val">Bar 1.1 &bull; 00:00.0 / 00:00.0</span>
+                        </div>
+                    </div>
+
+                    <div class="scrubber-wrap">
+                        <input id="playback-scrubber" type="range" min="0" max="1000" value="0">
+                    </div>
+
+                    <div class="mixer-grid" id="mixer-grid">
+                        <!-- Rendered dynamically per 5 tracks -->
+                    </div>
+                </div>
+
+                <!-- Motif & Chords Strip -->
+                <div class="panel theory-panel">
+                    <div class="theory-block">
+                        <h3>Seed Motif</h3>
+                        <div id="motif-strip" class="pill-strip"></div>
+                    </div>
+                    <div class="theory-block">
+                        <h3>Bar Chord Progression</h3>
+                        <div id="chords-strip" class="pill-strip"></div>
+                    </div>
+                </div>
+
+                <!-- Piano Roll Visualization -->
+                <div class="panel pianoroll-panel">
+                    <div class="panel-header">
+                        <h3>5-Track Piano Roll</h3>
+                        <div class="legend">
+                            <span><i class="dot dot-piano"></i>Piano</span>
+                            <span><i class="dot dot-strings"></i>Strings</span>
+                            <span><i class="dot dot-cello"></i>Cello</span>
+                            <span><i class="dot dot-pad"></i>Pad</span>
+                            <span><i class="dot dot-bass"></i>Bass</span>
+                        </div>
+                    </div>
+                    <div class="canvas-wrap">
+                        <canvas id="piano-roll-canvas" height="280"></canvas>
+                        <div id="piano-roll-tooltip" class="canvas-tooltip hidden"></div>
+                    </div>
+                </div>
+
+                <!-- Musical Note Information Table -->
+                <div class="panel notes-panel">
+                    <div class="panel-header wrap">
+                        <div>
+                            <h3>Musical Note Information</h3>
+                            <p class="muted small">MusicXML exports the Lead Melody (P1) as implemented in the engine; MIDI exports all enabled tracks.</p>
+                        </div>
+                        <div class="table-filters">
+                            <select id="filter-track">
+                                <option value="ALL">All Tracks</option>
+                                <option value="piano">Piano (Lead)</option>
+                                <option value="strings">Strings</option>
+                                <option value="cello">Cello</option>
+                                <option value="pad">Pad</option>
+                                <option value="bass">Bass</option>
+                            </select>
+                            <select id="filter-bar">
+                                <option value="ALL">All Bars</option>
+                            </select>
+                        </div>
+                    </div>
+
+                    <div class="table-scroll">
+                        <table class="notes-table">
+                            <thead>
+                                <tr>
+                                    <th>#</th>
+                                    <th>Track</th>
+                                    <th>Bar</th>
+                                    <th>Start (Beat / Time)</th>
+                                    <th>Note</th>
+                                    <th>MIDI</th>
+                                    <th>Duration</th>
+                                    <th>Velocity</th>
+                                </tr>
+                            </thead>
+                            <tbody id="notes-table-body"></tbody>
+                        </table>
+                    </div>
+                </div>
+            </div>
+        </section>
+    </main>
+</div>
+
+<!-- History Drawer -->
+<aside id="history-drawer" class="drawer hidden" aria-hidden="true">
+    <div class="drawer-header">
+        <div>
+            <h2>Composition History</h2>
+            <p class="muted small">Saved in MySQL</p>
+        </div>
+        <button id="btn-close-history" class="btn btn-ghost btn-sm" type="button">&times;</button>
+    </div>
+    <div class="drawer-search">
+        <input id="history-search" type="search" placeholder="Search by title, mood, or stem...">
+    </div>
+    <div id="history-list" class="history-list"></div>
+</aside>
+<div id="drawer-backdrop" class="backdrop hidden"></div>
+
+<!-- Auth Modal -->
+<div id="auth-modal" class="modal hidden" role="dialog" aria-modal="true">
+    <div class="modal-card">
+        <div class="modal-header">
+            <h2 id="auth-modal-title">Sign In to Studio</h2>
+            <button id="btn-close-auth" class="btn btn-ghost btn-sm" type="button">&times;</button>
+        </div>
+
+        <div class="auth-tabs">
+            <button id="tab-login" class="auth-tab active" type="button">Sign In</button>
+            <button id="tab-register" class="auth-tab" type="button">Create Account</button>
+        </div>
+
+        <form id="login-form" class="auth-form">
+            <div class="form-group">
+                <label for="login-identifier">Username or Email</label>
+                <input id="login-identifier" type="text" required autocomplete="username">
+            </div>
+            <div class="form-group">
+                <label for="login-password">Password</label>
+                <input id="login-password" type="password" required autocomplete="current-password">
+            </div>
+            <div id="login-error" class="alert alert-error hidden"></div>
+            <button class="btn btn-primary btn-block" type="submit">Sign In</button>
+        </form>
+
+        <form id="register-form" class="auth-form hidden">
+            <div class="form-group">
+                <label for="reg-username">Username</label>
+                <input id="reg-username" type="text" minlength="3" maxlength="50" required autocomplete="username">
+            </div>
+            <div class="form-group">
+                <label for="reg-email">Email</label>
+                <input id="reg-email" type="email" maxlength="120" required autocomplete="email">
+            </div>
+            <div class="form-group">
+                <label for="reg-password">Password <span class="muted">(min 6 chars)</span></label>
+                <input id="reg-password" type="password" minlength="6" maxlength="100" required autocomplete="new-password">
+            </div>
+            <div id="register-error" class="alert alert-error hidden"></div>
+            <button class="btn btn-primary btn-block" type="submit">Create Account</button>
+        </form>
+    </div>
+</div>
+
+<!-- Toast Container -->
+<div id="toast-container" class="toast-container"></div>
+
+<script type="module" src="/js/app.js"></script>
+</body>
+</html>

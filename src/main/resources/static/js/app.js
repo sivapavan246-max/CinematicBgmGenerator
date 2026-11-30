@@ -1,0 +1,1069 @@
+import { api, getToken, setToken } from './api.js';
+import { CinematicAudioEngine } from './audio.js';
+
+const TRACK_META = [
+    { id: 'piano', label: 'Piano', color: '#f0b354' },
+    { id: 'strings', label: 'Strings', color: '#38bdf8' },
+    { id: 'cello', label: 'Cello', color: '#fb923c' },
+    { id: 'pad', label: 'Pad', color: '#a78bfa' },
+    { id: 'bass', label: 'Bass', color: '#34d399' }
+];
+
+const VALID_NOTE_MAP = {
+    'C': 0, 'B#': 0, 'C#': 1, 'DB': 1, 'D': 2, 'D#': 3, 'EB': 3,
+    'E': 4, 'FB': 4, 'F': 5, 'E#': 5, 'F#': 6, 'GB': 6, 'G': 7,
+    'G#': 8, 'AB': 8, 'A': 9, 'A#': 10, 'BB': 10, 'B': 11, 'CB': 11
+};
+
+const state = {
+    user: null,
+    history: [],
+    batch: [],
+    batchRequested: 0,
+    batchExhausted: false,
+    activeComp: null,
+    activeNotesNow: [],
+    currentTimeSec: 0,
+    pianoRollRects: []
+};
+
+const els = {
+    btnOpenAuth: document.getElementById('btn-open-auth'),
+    btnLogout: document.getElementById('btn-logout'),
+    authUserPill: document.getElementById('auth-user-pill'),
+    authUsernameLabel: document.getElementById('auth-username-label'),
+    btnHistoryToggle: document.getElementById('btn-history-toggle'),
+    historyCountBadge: document.getElementById('history-count-badge'),
+    authHint: document.getElementById('auth-hint'),
+
+    generateForm: document.getElementById('generate-form'),
+    inputTitle: document.getElementById('input-title'),
+    inputNotes: document.getElementById('input-notes'),
+    notesValidationPill: document.getElementById('notes-validation-pill'),
+    inputBpmRange: document.getElementById('input-bpm-range'),
+    inputBpm: document.getElementById('input-bpm'),
+    bpmReadout: document.getElementById('bpm-readout'),
+    inputBars: document.getElementById('input-bars'),
+    inputMood: document.getElementById('input-mood'),
+    inputCount: document.getElementById('input-count'),
+    inputMotifEnabled: document.getElementById('input-motif-enabled'),
+    motifOptions: document.getElementById('motif-options'),
+    inputMotifLength: document.getElementById('input-motif-length'),
+    inputMotifVariation: document.getElementById('input-motif-variation'),
+    inputAddStrings: document.getElementById('input-add-strings'),
+    inputAddCello: document.getElementById('input-add-cello'),
+    inputAddPads: document.getElementById('input-add-pads'),
+    inputAddBass: document.getElementById('input-add-bass'),
+    formError: document.getElementById('form-error'),
+    btnGenerate: document.getElementById('btn-generate'),
+    generationProgress: document.getElementById('generation-progress'),
+    generationProgressLabel: document.getElementById('generation-progress-label'),
+    generationProgressPct: document.getElementById('generation-progress-pct'),
+    generationProgressFill: document.getElementById('generation-progress-fill'),
+
+    emptyStage: document.getElementById('empty-stage'),
+    activeStage: document.getElementById('active-stage'),
+    batchBar: document.getElementById('batch-bar'),
+    batchCountBadge: document.getElementById('batch-count-badge'),
+    batchFilter: document.getElementById('batch-filter'),
+    batchPills: document.getElementById('batch-pills'),
+
+    cueTitle: document.getElementById('cue-title'),
+    cueMoodBadge: document.getElementById('cue-mood-badge'),
+    statBpm: document.getElementById('stat-bpm'),
+    statBars: document.getElementById('stat-bars'),
+    statDuration: document.getElementById('stat-duration'),
+    statNotes: document.getElementById('stat-notes'),
+    statStem: document.getElementById('stat-stem'),
+    btnExportMidi: document.getElementById('btn-export-midi'),
+    btnExportXml: document.getElementById('btn-export-xml'),
+
+    btnPlay: document.getElementById('btn-play'),
+    btnPause: document.getElementById('btn-pause'),
+    btnResume: document.getElementById('btn-resume'),
+    btnStop: document.getElementById('btn-stop'),
+    chkLoop: document.getElementById('chk-loop'),
+    playbackStateBadge: document.getElementById('playback-state-badge'),
+    playbackPosition: document.getElementById('playback-position'),
+    playbackScrubber: document.getElementById('playback-scrubber'),
+    mixerGrid: document.getElementById('mixer-grid'),
+
+    motifStrip: document.getElementById('motif-strip'),
+    chordsStrip: document.getElementById('chords-strip'),
+    canvas: document.getElementById('piano-roll-canvas'),
+    canvasTooltip: document.getElementById('piano-roll-tooltip'),
+
+    filterTrack: document.getElementById('filter-track'),
+    filterBar: document.getElementById('filter-bar'),
+    notesTableBody: document.getElementById('notes-table-body'),
+
+    historyDrawer: document.getElementById('history-drawer'),
+    drawerBackdrop: document.getElementById('drawer-backdrop'),
+    btnCloseHistory: document.getElementById('btn-close-history'),
+    historySearch: document.getElementById('history-search'),
+    historyList: document.getElementById('history-list'),
+
+    authModal: document.getElementById('auth-modal'),
+    btnCloseAuth: document.getElementById('btn-close-auth'),
+    tabLogin: document.getElementById('tab-login'),
+    tabRegister: document.getElementById('tab-register'),
+    loginForm: document.getElementById('login-form'),
+    registerForm: document.getElementById('register-form'),
+    loginIdentifier: document.getElementById('login-identifier'),
+    loginPassword: document.getElementById('login-password'),
+    loginError: document.getElementById('login-error'),
+    regUsername: document.getElementById('reg-username'),
+    regEmail: document.getElementById('reg-email'),
+    regPassword: document.getElementById('reg-password'),
+    registerError: document.getElementById('register-error'),
+    toastContainer: document.getElementById('toast-container')
+};
+
+const audio = new CinematicAudioEngine({
+    onStateChange: updateTransportButtons,
+    onTick: handlePlaybackTick
+});
+
+function showToast(message, isError = false) {
+    const div = document.createElement('div');
+    div.className = `toast ${isError ? 'error' : ''}`;
+    div.textContent = message;
+    els.toastContainer.appendChild(div);
+    setTimeout(() => div.remove(), 4200);
+}
+
+function showErrorBox(el, message) {
+    if (!message) {
+        el.classList.add('hidden');
+        el.textContent = '';
+    } else {
+        el.textContent = message;
+        el.classList.remove('hidden');
+    }
+}
+
+// ---------------- AUTH ----------------
+
+async function restoreSession() {
+    if (!getToken()) {
+        renderAuthState();
+        return;
+    }
+    try {
+        const user = await api.me();
+        state.user = user;
+        renderAuthState();
+        await refreshHistory();
+    } catch (_) {
+        setToken(null);
+        state.user = null;
+        renderAuthState();
+    }
+}
+
+function renderAuthState() {
+    const loggedIn = Boolean(state.user);
+    els.btnOpenAuth.classList.toggle('hidden', loggedIn);
+    els.authUserPill.classList.toggle('hidden', !loggedIn);
+    els.btnHistoryToggle.classList.toggle('hidden', !loggedIn);
+    els.authHint.classList.toggle('hidden', loggedIn);
+    if (loggedIn) {
+        els.authUsernameLabel.textContent = state.user.username;
+    }
+}
+
+function openAuthModal(mode = 'login') {
+    switchAuthTab(mode);
+    showErrorBox(els.loginError, '');
+    showErrorBox(els.registerError, '');
+    els.authModal.classList.remove('hidden');
+}
+
+function closeAuthModal() {
+    els.authModal.classList.add('hidden');
+}
+
+function switchAuthTab(mode) {
+    const isLogin = mode === 'login';
+    els.tabLogin.classList.toggle('active', isLogin);
+    els.tabRegister.classList.toggle('active', !isLogin);
+    els.loginForm.classList.toggle('hidden', !isLogin);
+    els.registerForm.classList.toggle('hidden', isLogin);
+    document.getElementById('auth-modal-title').textContent =
+        isLogin ? 'Sign In to Studio' : 'Create Studio Account';
+}
+
+// ---------------- VALIDATION ----------------
+
+function validateNotesLive() {
+    const raw = els.inputNotes.value.trim();
+    const tokens = raw ? raw.split(/[\s,]+/) : [];
+    const pcs = new Set();
+    let invalidNote = null;
+
+    for (const t of tokens) {
+        const cleaned = t.trim().toUpperCase().replace(/[0-9]/g, '');
+        if (!(cleaned in VALID_NOTE_MAP)) {
+            invalidNote = t;
+            break;
+        }
+        pcs.add(VALID_NOTE_MAP[cleaned]);
+    }
+
+    if (invalidNote) {
+        els.notesValidationPill.textContent = `Unknown note: ${invalidNote}`;
+        els.notesValidationPill.className = 'validation-pill invalid';
+        return { valid: false, message: `Unknown note name: "${invalidNote}".` };
+    }
+    if (tokens.length !== 12) {
+        els.notesValidationPill.textContent = `${tokens.length}/12 notes`;
+        els.notesValidationPill.className = 'validation-pill invalid';
+        return { valid: false, message: `Please enter exactly 12 note names (currently ${tokens.length}).` };
+    }
+    if (pcs.size < 4) {
+        els.notesValidationPill.textContent = `12/12 • ${pcs.size} pitch classes (need 4+)`;
+        els.notesValidationPill.className = 'validation-pill invalid';
+        return { valid: false, message: 'Please provide at least 4 distinct pitch classes.' };
+    }
+
+    els.notesValidationPill.textContent = `12/12 • ${pcs.size} pitch classes`;
+    els.notesValidationPill.className = 'validation-pill valid';
+    return { valid: true };
+}
+
+function validateGenerationForm() {
+    const noteCheck = validateNotesLive();
+    if (!noteCheck.valid) return noteCheck.message;
+
+    const bpm = Number(els.inputBpm.value);
+    if (!Number.isInteger(bpm) || bpm < 30 || bpm > 240) {
+        return 'BPM must be an integer between 30 and 240.';
+    }
+    const bars = Number(els.inputBars.value);
+    if (!Number.isInteger(bars) || bars < 4 || bars > 32) {
+        return 'Bars must be an integer between 4 and 32.';
+    }
+    const count = Number(els.inputCount.value);
+    if (!Number.isInteger(count) || count < 1 || count > 100) {
+        return 'Compositions count must be an integer between 1 and 100.';
+    }
+    const motifLen = Number(els.inputMotifLength.value);
+    if (!Number.isInteger(motifLen) || motifLen < 1 || motifLen > 8) {
+        return 'Motif length must be between 1 and 8.';
+    }
+    return null;
+}
+
+// ---------------- COMPOSITION RENDERING ----------------
+
+function renderBatchBar() {
+    if (!state.batch || state.batch.length === 0) {
+        els.batchBar.classList.add('hidden');
+        els.batchPills.innerHTML = '';
+        return;
+    }
+    els.batchBar.classList.remove('hidden');
+
+    const requested = state.batchRequested || state.batch.length;
+    const created = state.batch.length;
+    if (state.batchExhausted || created < requested) {
+        els.batchCountBadge.textContent = `${created} / ${requested} generated (limit reached)`;
+        els.batchCountBadge.classList.add('badge-warn');
+    } else {
+        els.batchCountBadge.textContent = `${created} / ${requested} generated`;
+        els.batchCountBadge.classList.remove('badge-warn');
+    }
+
+    const q = (els.batchFilter ? els.batchFilter.value.trim().toLowerCase() : '');
+    els.batchPills.innerHTML = '';
+    const fragment = document.createDocumentFragment();
+
+    state.batch.forEach((comp, idx) => {
+        const displayIndex = idx + 1;
+        if (q) {
+            const haystack = `#${displayIndex} ${comp.title} ${comp.stem} ${comp.mood} ${comp.orchestrationSummary || ''}`.toLowerCase();
+            if (!haystack.includes(q)) return;
+        }
+
+        const isSelected = Boolean(state.activeComp && state.activeComp.id === comp.id);
+        const isPlaying = isSelected && audio.state === 'PLAYING';
+        const isPaused = isSelected && audio.state === 'PAUSED';
+
+        const row = document.createElement('div');
+        row.className = `batch-item ${isSelected ? 'active' : ''}`;
+        row.dataset.compId = String(comp.id);
+
+        const playLabel = isPlaying ? '❚❚ Pause' : (isPaused ? '▶ Resume' : '▶ Play');
+        const orchText = comp.orchestrationSummary || comp.arrangement?.orchestrationSummary || '';
+
+        row.innerHTML = `
+            <button type="button" class="batch-item-select" title="Select &amp; inspect composition #${displayIndex}">
+                <span class="batch-idx">#${displayIndex}</span>
+                <span class="batch-item-main">
+                    <strong class="batch-item-title">${escapeHtml(comp.title)}</strong>
+                    <span class="batch-item-meta mono-val">${escapeHtml(comp.stem)} &bull; ${comp.bpm} BPM &bull; ${comp.bars} bars &bull; ${comp.durationSeconds.toFixed(1)}s &bull; ${comp.totalNotes} notes</span>
+                    ${orchText ? `<span class="batch-item-orch">${escapeHtml(orchText)}</span>` : ''}
+                </span>
+            </button>
+            <div class="batch-item-actions">
+                <button type="button" class="btn ${isPlaying ? 'btn-primary' : 'btn-secondary'} btn-xs btn-item-play">${playLabel}</button>
+                <button type="button" class="btn btn-ghost btn-xs btn-item-stop" ${isSelected && audio.state !== 'STOPPED' ? '' : 'disabled'}>■ Stop</button>
+                <button type="button" class="btn btn-secondary btn-xs btn-item-midi" title="Export MIDI (.mid)">MIDI</button>
+                <button type="button" class="btn btn-secondary btn-xs btn-item-xml" title="Export MusicXML (.musicxml)">MusicXML</button>
+            </div>
+        `;
+
+        row.querySelector('.batch-item-select').addEventListener('click', () => {
+            selectComposition(comp);
+        });
+
+        row.querySelector('.btn-item-play').addEventListener('click', () => {
+            if (!state.activeComp || state.activeComp.id !== comp.id || audio.state === 'STOPPED') {
+                selectComposition(comp);
+                audio.play().catch(err => showToast(err.message, true));
+            } else if (audio.state === 'PLAYING') {
+                audio.pause();
+            } else if (audio.state === 'PAUSED') {
+                audio.resume().catch(err => showToast(err.message, true));
+            }
+        });
+
+        row.querySelector('.btn-item-stop').addEventListener('click', () => {
+            if (state.activeComp && state.activeComp.id === comp.id) {
+                audio.stop();
+            }
+        });
+
+        row.querySelector('.btn-item-midi').addEventListener('click', () => {
+            const url = comp.midiUrl || `/api/compositions/${comp.id}/midi`;
+            api.downloadFile(url, `${comp.stem}.mid`)
+                .catch(err => showToast(err.message, true));
+        });
+
+        row.querySelector('.btn-item-xml').addEventListener('click', () => {
+            const url = comp.musicXmlUrl || `/api/compositions/${comp.id}/musicxml`;
+            api.downloadFile(url, `${comp.stem}.musicxml`)
+                .catch(err => showToast(err.message, true));
+        });
+
+        fragment.appendChild(row);
+    });
+
+    if (!fragment.childNodes.length) {
+        const empty = document.createElement('p');
+        empty.className = 'muted small';
+        empty.textContent = 'No compositions in this batch match your filter.';
+        els.batchPills.appendChild(empty);
+    } else {
+        els.batchPills.appendChild(fragment);
+    }
+}
+
+function updateBatchPlaybackUI() {
+    if (!els.batchPills) return;
+    const activeId = state.activeComp ? String(state.activeComp.id) : null;
+    els.batchPills.querySelectorAll('.batch-item').forEach(row => {
+        const isSelected = activeId && row.dataset.compId === activeId;
+        row.classList.toggle('active', Boolean(isSelected));
+        const playBtn = row.querySelector('.btn-item-play');
+        const stopBtn = row.querySelector('.btn-item-stop');
+        if (!playBtn || !stopBtn) return;
+
+        const isPlaying = isSelected && audio.state === 'PLAYING';
+        const isPaused = isSelected && audio.state === 'PAUSED';
+        playBtn.textContent = isPlaying ? '❚❚ Pause' : (isPaused ? '▶ Resume' : '▶ Play');
+        playBtn.classList.toggle('btn-primary', isPlaying);
+        playBtn.classList.toggle('btn-secondary', !isPlaying);
+        stopBtn.disabled = !(isSelected && audio.state !== 'STOPPED');
+    });
+}
+
+function selectComposition(comp) {
+    state.activeComp = comp;
+    state.activeNotesNow = [];
+    state.currentTimeSec = 0;
+
+    els.emptyStage.classList.add('hidden');
+    els.activeStage.classList.remove('hidden');
+
+    renderBatchBar();
+
+    els.cueTitle.textContent = comp.title;
+    els.cueMoodBadge.textContent = comp.mood;
+    els.statBpm.textContent = `${comp.bpm} BPM`;
+    els.statBars.textContent = `${comp.bars} Bars (4/4)`;
+    els.statDuration.textContent = `${comp.durationSeconds.toFixed(1)}s`;
+    els.statNotes.textContent = `${comp.totalNotes} Sounding Notes`;
+    els.statStem.textContent = comp.stem;
+
+    renderTheory(comp);
+    populateBarFilter(comp.bars);
+    renderMixer(comp);
+    renderNotesTable(comp);
+
+    audio.loadComposition(comp);
+    drawPianoRoll();
+}
+
+function renderTheory(comp) {
+    const arr = comp.arrangement;
+    els.motifStrip.innerHTML = '';
+    if (!comp.motifEnabled) {
+        const span = document.createElement('span');
+        span.className = 'muted small';
+        span.textContent = 'Motif development disabled (free melody)';
+        els.motifStrip.appendChild(span);
+    } else if (arr.motifNoteNames && arr.motifNoteNames.length) {
+        arr.motifNoteNames.forEach((n, idx) => {
+            const pill = document.createElement('span');
+            pill.className = 'theory-pill';
+            pill.textContent = `${idx + 1}: ${n}`;
+            els.motifStrip.appendChild(pill);
+        });
+    }
+
+    els.chordsStrip.innerHTML = '';
+    (arr.chords || []).forEach(c => {
+        const pill = document.createElement('span');
+        pill.className = 'theory-pill';
+        pill.textContent = `Bar ${c.bar}: ${c.chordLabel}`;
+        els.chordsStrip.appendChild(pill);
+    });
+}
+
+function populateBarFilter(bars) {
+    const current = els.filterBar.value;
+    els.filterBar.innerHTML = '<option value="ALL">All Bars</option>';
+    for (let b = 1; b <= bars; b++) {
+        const opt = document.createElement('option');
+        opt.value = String(b);
+        opt.textContent = `Bar ${b}`;
+        els.filterBar.appendChild(opt);
+    }
+    if (current !== 'ALL' && Number(current) <= bars) {
+        els.filterBar.value = current;
+    }
+}
+
+function isTrackEnabledInComp(comp, trackId) {
+    if (trackId === 'piano') return true;
+    if (trackId === 'strings') return comp.addStrings;
+    if (trackId === 'cello') return comp.addCello;
+    if (trackId === 'pad') return comp.addPads;
+    if (trackId === 'bass') return comp.addBass;
+    return false;
+}
+
+function renderMixer(comp) {
+    els.mixerGrid.innerHTML = '';
+    TRACK_META.forEach(t => {
+        const enabled = isTrackEnabledInComp(comp, t.id);
+        const s = audio.trackSettings[t.id];
+
+        const card = document.createElement('div');
+        card.className = `mixer-strip ${enabled ? '' : 'disabled'}`;
+        card.dataset.track = t.id;
+
+        card.innerHTML = `
+            <div class="mixer-top">
+                <span class="mixer-title"><i class="dot dot-${t.id}"></i>${t.label}</span>
+                <span class="mono-val">${enabled ? `${s.volumeDb} dB` : 'OFF'}</span>
+            </div>
+            <input type="range" min="-30" max="6" step="1" value="${s.volumeDb}" ${enabled ? '' : 'disabled'}>
+            <div class="mixer-btns">
+                <button type="button" class="mix-btn btn-mute ${s.muted ? 'muted-active' : ''}" ${enabled ? '' : 'disabled'}>M</button>
+                <button type="button" class="mix-btn btn-solo ${s.solo ? 'solo-active' : ''}" ${enabled ? '' : 'disabled'}>S</button>
+            </div>
+        `;
+
+        if (enabled) {
+            const slider = card.querySelector('input[type="range"]');
+            const volLabel = card.querySelector('.mixer-top .mono-val');
+            slider.addEventListener('input', () => {
+                const db = Number(slider.value);
+                volLabel.textContent = `${db} dB`;
+                audio.setTrackVolume(t.id, db);
+            });
+
+            card.querySelector('.btn-mute').addEventListener('click', () => {
+                audio.toggleMute(t.id);
+                renderMixer(comp);
+            });
+
+            card.querySelector('.btn-solo').addEventListener('click', () => {
+                audio.toggleSolo(t.id);
+                renderMixer(comp);
+            });
+        }
+
+        els.mixerGrid.appendChild(card);
+    });
+}
+
+function renderNotesTable(comp) {
+    const trackFilter = els.filterTrack.value;
+    const barFilter = els.filterBar.value;
+    const notes = (comp.arrangement.notes || []).filter(n => {
+        if (trackFilter !== 'ALL' && n.track !== trackFilter) return false;
+        if (barFilter !== 'ALL' && String(n.bar) !== barFilter) return false;
+        return true;
+    });
+
+    els.notesTableBody.innerHTML = '';
+    const fragment = document.createDocumentFragment();
+    notes.forEach((n, idx) => {
+        const tr = document.createElement('tr');
+        tr.dataset.track = n.track;
+        tr.dataset.start = String(n.startSeconds);
+        tr.dataset.end = String(n.startSeconds + n.durationSeconds);
+
+        tr.innerHTML = `
+            <td>${idx + 1}</td>
+            <td><span class="track-badge"><i class="dot dot-${n.track}"></i>${n.track}</span></td>
+            <td>Bar ${n.bar}</td>
+            <td>Beat ${(n.startBeat + 1).toFixed(2)} (${n.startSeconds.toFixed(2)}s)</td>
+            <td><strong>${n.noteName}</strong></td>
+            <td>${n.pitch < 0 ? '—' : n.pitch}</td>
+            <td>${n.eighths}/8 (${n.durationSeconds.toFixed(2)}s)</td>
+            <td>${n.pitch < 0 ? '0' : n.velocity}</td>
+        `;
+        fragment.appendChild(tr);
+    });
+    els.notesTableBody.appendChild(fragment);
+}
+
+// ---------------- PIANO ROLL CANVAS ----------------
+
+function drawPianoRoll() {
+    const comp = state.activeComp;
+    if (!comp) return;
+
+    const canvas = els.canvas;
+    const wrap = canvas.parentElement;
+    const width = Math.max(640, wrap.clientWidth);
+    const height = 280;
+    const dpr = window.devicePixelRatio || 1;
+    canvas.width = width * dpr;
+    canvas.height = height * dpr;
+    canvas.style.width = `${width}px`;
+    canvas.style.height = `${height}px`;
+
+    const ctx = canvas.getContext('2d');
+    ctx.scale(dpr, dpr);
+    ctx.clearRect(0, 0, width, height);
+
+    const arr = comp.arrangement;
+    const notes = (arr.notes || []).filter(n => n.pitch >= 0);
+    const totalBeats = arr.totalBeats || comp.bars * 4;
+    const padLeft = 42;
+    const padRight = 14;
+    const padTop = 18;
+    const padBottom = 16;
+    const plotW = width - padLeft - padRight;
+    const plotH = height - padTop - padBottom;
+
+    let minPitch = 36;
+    let maxPitch = 91;
+    if (notes.length > 0) {
+        minPitch = Math.min(...notes.map(n => n.pitch)) - 2;
+        maxPitch = Math.max(...notes.map(n => n.pitch)) + 2;
+    }
+    const pitchSpan = Math.max(12, maxPitch - minPitch + 1);
+    const noteH = Math.max(4, plotH / pitchSpan);
+
+    // Background & octave lines
+    ctx.fillStyle = '#080b12';
+    ctx.fillRect(0, 0, width, height);
+
+    ctx.font = '10px JetBrains Mono, monospace';
+    for (let p = minPitch; p <= maxPitch; p++) {
+        const y = padTop + ((maxPitch - p) / pitchSpan) * plotH;
+        if (p % 12 === 0) {
+            ctx.strokeStyle = 'rgba(255,255,255,0.12)';
+            ctx.beginPath();
+            ctx.moveTo(padLeft, y);
+            ctx.lineTo(width - padRight, y);
+            ctx.stroke();
+
+            ctx.fillStyle = '#64748b';
+            ctx.fillText(`C${Math.floor(p / 12) - 1}`, 6, y + 3);
+        }
+    }
+
+    // Bar grid lines
+    for (let b = 0; b <= comp.bars; b++) {
+        const x = padLeft + ((b * 4) / totalBeats) * plotW;
+        ctx.strokeStyle = 'rgba(255,255,255,0.14)';
+        ctx.beginPath();
+        ctx.moveTo(x, padTop);
+        ctx.lineTo(x, height - padBottom);
+        ctx.stroke();
+
+        if (b < comp.bars) {
+            ctx.fillStyle = '#94a3b8';
+            ctx.fillText(`B${b + 1}`, x + 4, 12);
+        }
+    }
+
+    // Draw notes (background layers first, piano lead on top)
+    const order = { pad: 1, bass: 2, cello: 3, strings: 4, piano: 5 };
+    const sorted = [...notes].sort((a, b) => (order[a.track] || 0) - (order[b.track] || 0));
+    const colorMap = Object.fromEntries(TRACK_META.map(t => [t.id, t.color]));
+    const rects = [];
+
+    for (const n of sorted) {
+        const x = padLeft + (n.startBeat / totalBeats) * plotW;
+        const w = Math.max(3, (n.durationBeats / totalBeats) * plotW - 1);
+        const y = padTop + ((maxPitch - n.pitch) / pitchSpan) * plotH - noteH / 2;
+        const isActive = state.currentTimeSec > 0 &&
+            state.currentTimeSec >= n.startSeconds &&
+            state.currentTimeSec <= (n.startSeconds + n.durationSeconds);
+
+        ctx.globalAlpha = n.track === 'pad' ? 0.55 : (n.track === 'piano' ? 0.95 : 0.8);
+        ctx.fillStyle = colorMap[n.track] || '#f0b354';
+        ctx.fillRect(x, y, w, noteH);
+
+        if (isActive) {
+            ctx.globalAlpha = 1;
+            ctx.strokeStyle = '#ffffff';
+            ctx.lineWidth = 1.5;
+            ctx.strokeRect(x - 0.5, y - 0.5, w + 1, noteH + 1);
+            ctx.lineWidth = 1;
+        }
+        rects.push({ x, y, w, h: noteH, note: n });
+    }
+    ctx.globalAlpha = 1;
+    state.pianoRollRects = rects;
+
+    // Playhead
+    const duration = arr.durationSeconds || 1;
+    const progress = Math.max(0, Math.min(1, state.currentTimeSec / duration));
+    const playheadX = padLeft + progress * plotW;
+    ctx.strokeStyle = '#f0b354';
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.moveTo(playheadX, padTop);
+    ctx.lineTo(playheadX, height - padBottom);
+    ctx.stroke();
+    ctx.lineWidth = 1;
+}
+
+// ---------------- PLAYBACK & TRANSPORT ----------------
+
+function updateTransportButtons(playbackState) {
+    els.playbackStateBadge.textContent = playbackState;
+    els.playbackStateBadge.className = `state-pill ${
+        playbackState === 'PLAYING' ? 'playing' : playbackState === 'PAUSED' ? 'paused' : ''
+    }`;
+
+    els.btnPlay.disabled = !state.activeComp || playbackState === 'PLAYING';
+    els.btnPause.disabled = playbackState !== 'PLAYING';
+    els.btnResume.disabled = playbackState !== 'PAUSED';
+    els.btnStop.disabled = playbackState === 'STOPPED';
+    updateBatchPlaybackUI();
+}
+
+function formatTime(sec) {
+    const m = Math.floor(sec / 60);
+    const s = Math.floor(sec % 60);
+    const tenths = Math.floor((sec % 1) * 10);
+    return `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}.${tenths}`;
+}
+
+function handlePlaybackTick(currentSec, totalSec, activeNotes) {
+    state.currentTimeSec = currentSec;
+    state.activeNotesNow = activeNotes;
+
+    const comp = state.activeComp;
+    if (comp) {
+        const beatsPerSec = comp.bpm / 60;
+        const currentBeatTotal = currentSec * beatsPerSec;
+        const bar = Math.min(comp.bars, Math.floor(currentBeatTotal / 4) + 1);
+        const beatInBar = Math.floor(currentBeatTotal % 4) + 1;
+        els.playbackPosition.textContent = `Bar ${bar}.${beatInBar} • ${formatTime(currentSec)} / ${formatTime(totalSec)}`;
+    } else {
+        els.playbackPosition.textContent = `Bar 1.1 • 00:00.0 / 00:00.0`;
+    }
+
+    const ratio = totalSec > 0 ? Math.round((currentSec / totalSec) * 1000) : 0;
+    els.playbackScrubber.value = String(ratio);
+
+    // Highlight active mixer channels
+    const activeTracks = new Set(activeNotes.map(n => n.track));
+    els.mixerGrid.querySelectorAll('.mixer-strip').forEach(strip => {
+        strip.classList.toggle('sounding', activeTracks.has(strip.dataset.track));
+    });
+
+    // Highlight active table rows
+    els.notesTableBody.querySelectorAll('tr').forEach(row => {
+        const s = Number(row.dataset.start);
+        const e = Number(row.dataset.end);
+        const hit = currentSec > 0 && currentSec >= s && currentSec <= e;
+        row.classList.toggle('active-note-row', hit);
+    });
+
+    drawPianoRoll();
+}
+
+// ---------------- HISTORY (MYSQL) ----------------
+
+async function refreshHistory() {
+    if (!state.user) return;
+    try {
+        state.history = await api.getHistory();
+        els.historyCountBadge.textContent = String(state.history.length);
+        renderHistoryList();
+    } catch (err) {
+        showToast(err.message, true);
+    }
+}
+
+function renderHistoryList() {
+    const q = els.historySearch.value.trim().toLowerCase();
+    const filtered = state.history.filter(item => {
+        if (!q) return true;
+        return item.title.toLowerCase().includes(q)
+            || item.mood.toLowerCase().includes(q)
+            || item.stem.toLowerCase().includes(q);
+    });
+
+    els.historyList.innerHTML = '';
+    if (filtered.length === 0) {
+        els.historyList.innerHTML = '<p class="muted small">No saved compositions match your filter.</p>';
+        return;
+    }
+
+    filtered.forEach(item => {
+        const card = document.createElement('div');
+        card.className = 'history-card';
+        const dateStr = new Date(item.createdAt).toLocaleString();
+        card.innerHTML = `
+            <div class="history-card-top">
+                <strong>${escapeHtml(item.title)}</strong>
+                <span class="mood-badge">${item.mood}</span>
+            </div>
+            <div class="muted small mono-val">${item.bpm} BPM &bull; ${item.bars} bars &bull; ${item.durationSeconds.toFixed(1)}s</div>
+            <div class="muted small">${dateStr}</div>
+            <div class="history-card-actions">
+                <button type="button" class="btn btn-primary btn-xs btn-load">Load</button>
+                <button type="button" class="btn btn-secondary btn-xs btn-midi">.mid</button>
+                <button type="button" class="btn btn-secondary btn-xs btn-xml">.musicxml</button>
+                <button type="button" class="btn btn-danger btn-xs btn-del">Delete</button>
+            </div>
+        `;
+
+        card.querySelector('.btn-load').addEventListener('click', async () => {
+            try {
+                const detail = await api.getComposition(item.id);
+                state.batch = [detail];
+                state.batchRequested = 1;
+                state.batchExhausted = false;
+                if (els.batchFilter) els.batchFilter.value = '';
+                selectComposition(detail);
+                closeHistoryDrawer();
+            } catch (err) {
+                showToast(err.message, true);
+            }
+        });
+
+        card.querySelector('.btn-midi').addEventListener('click', () => {
+            api.downloadFile(`/api/compositions/${item.id}/midi`, `${item.stem}.mid`)
+                .catch(err => showToast(err.message, true));
+        });
+
+        card.querySelector('.btn-xml').addEventListener('click', () => {
+            api.downloadFile(`/api/compositions/${item.id}/musicxml`, `${item.stem}.musicxml`)
+                .catch(err => showToast(err.message, true));
+        });
+
+        card.querySelector('.btn-del').addEventListener('click', async () => {
+            try {
+                await api.deleteComposition(item.id);
+                showToast(`Deleted "${item.title}"`);
+                await refreshHistory();
+            } catch (err) {
+                showToast(err.message, true);
+            }
+        });
+
+        els.historyList.appendChild(card);
+    });
+}
+
+function openHistoryDrawer() {
+    refreshHistory();
+    els.historyDrawer.classList.remove('hidden');
+    els.drawerBackdrop.classList.remove('hidden');
+}
+
+function closeHistoryDrawer() {
+    els.historyDrawer.classList.add('hidden');
+    els.drawerBackdrop.classList.add('hidden');
+}
+
+function escapeHtml(str) {
+    return String(str).replace(/[&<>"']/g, m => ({
+        '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
+    }[m]));
+}
+
+function updateGenerationProgress(current, requested, suffix = '') {
+    if (!els.generationProgress) return;
+    els.generationProgress.classList.remove('hidden');
+    const pct = requested > 0 ? Math.min(100, Math.round((current / requested) * 100)) : 0;
+    els.generationProgressLabel.textContent = suffix
+        ? `Generated ${current}/${requested} ${suffix}`
+        : `Generating ${current}/${requested}...`;
+    els.generationProgressPct.textContent = `${pct}%`;
+    els.generationProgressFill.style.width = `${pct}%`;
+}
+
+// ---------------- EVENT WIRING ----------------
+
+function wireEvents() {
+    els.inputNotes.addEventListener('input', validateNotesLive);
+    if (els.batchFilter) {
+        els.batchFilter.addEventListener('input', renderBatchBar);
+    }
+
+    document.querySelectorAll('#note-presets .chip').forEach(btn => {
+        btn.addEventListener('click', () => {
+            els.inputNotes.value = btn.dataset.notes;
+            validateNotesLive();
+        });
+    });
+
+    els.inputBpmRange.addEventListener('input', () => {
+        els.inputBpm.value = els.inputBpmRange.value;
+        els.bpmReadout.textContent = els.inputBpmRange.value;
+    });
+
+    els.inputBpm.addEventListener('input', () => {
+        const val = Number(els.inputBpm.value);
+        if (val >= 30 && val <= 240) {
+            els.inputBpmRange.value = String(val);
+            els.bpmReadout.textContent = String(val);
+        }
+    });
+
+    document.querySelectorAll('#mood-selector .mood-btn').forEach(btn => {
+        btn.addEventListener('click', () => {
+            document.querySelectorAll('#mood-selector .mood-btn').forEach(b => b.classList.remove('active'));
+            btn.classList.add('active');
+            els.inputMood.value = btn.dataset.mood;
+        });
+    });
+
+    els.inputMotifEnabled.addEventListener('change', () => {
+        const on = els.inputMotifEnabled.checked;
+        els.motifOptions.style.opacity = on ? '1' : '0.45';
+        els.inputMotifLength.disabled = !on;
+        els.inputMotifVariation.disabled = !on;
+    });
+
+    els.generateForm.addEventListener('submit', async (e) => {
+        e.preventDefault();
+        showErrorBox(els.formError, '');
+
+        if (!state.user) {
+            openAuthModal('login');
+            showToast('Please sign in or create an account first.');
+            return;
+        }
+
+        const validationMsg = validateGenerationForm();
+        if (validationMsg) {
+            showErrorBox(els.formError, validationMsg);
+            return;
+        }
+
+        const payload = {
+            title: els.inputTitle.value.trim() || null,
+            notes: els.inputNotes.value.trim(),
+            bpm: Number(els.inputBpm.value),
+            mood: els.inputMood.value,
+            count: Number(els.inputCount.value),
+            bars: Number(els.inputBars.value),
+            motifEnabled: els.inputMotifEnabled.checked,
+            motifLength: Number(els.inputMotifLength.value),
+            motifVariation: Number(els.inputMotifVariation.value),
+            addStrings: els.inputAddStrings.checked,
+            addCello: els.inputAddCello.checked,
+            addPads: els.inputAddPads.checked,
+            addBass: els.inputAddBass.checked
+        };
+
+        els.btnGenerate.disabled = true;
+        els.btnGenerate.querySelector('.btn-label').textContent = `Composing 0/${payload.count}...`;
+        updateGenerationProgress(0, payload.count);
+        try {
+            const res = await api.generateStream(payload, (evt) => {
+                const cur = evt.current || 0;
+                const reqCount = evt.requested || payload.count;
+                els.btnGenerate.querySelector('.btn-label').textContent = `Composing ${cur}/${reqCount}...`;
+                updateGenerationProgress(cur, reqCount);
+            });
+            if (res.exhausted || res.created < res.requested) {
+                updateGenerationProgress(res.created, res.requested, '(limit reached)');
+            } else {
+                updateGenerationProgress(res.created, res.requested, 'complete');
+            }
+            if (res.warning) {
+                showToast(res.warning, true);
+            }
+            if (res.compositions && res.compositions.length > 0) {
+                state.batch = res.compositions;
+                state.batchRequested = res.requested;
+                state.batchExhausted = Boolean(res.exhausted);
+                if (els.batchFilter) els.batchFilter.value = '';
+                selectComposition(res.compositions[0]);
+                await refreshHistory();
+                const countSummary = res.created < res.requested
+                    ? `Generated ${res.created}/${res.requested} unique compositions (target could not be fully reached).`
+                    : `Generated ${res.created}/${res.requested} unique composition${res.created > 1 ? 's' : ''} and saved to MySQL.`;
+                showToast(countSummary, Boolean(res.exhausted));
+            } else {
+                showErrorBox(els.formError, res.warning || 'No unseen sequences could be generated with these constraints.');
+            }
+        } catch (err) {
+            if (err.status === 401) {
+                openAuthModal('login');
+            }
+            showErrorBox(els.formError, err.message);
+        } finally {
+            els.btnGenerate.disabled = false;
+            els.btnGenerate.querySelector('.btn-label').textContent = 'Compose & Save Score';
+        }
+    });
+
+    // Transport Controls
+    els.btnPlay.addEventListener('click', () => {
+        audio.play().catch(err => showToast(err.message, true));
+    });
+    els.btnPause.addEventListener('click', () => audio.pause());
+    els.btnResume.addEventListener('click', () => {
+        audio.resume().catch(err => showToast(err.message, true));
+    });
+    els.btnStop.addEventListener('click', () => audio.stop());
+    els.chkLoop.addEventListener('change', () => audio.setLoop(els.chkLoop.checked));
+
+    els.playbackScrubber.addEventListener('input', () => {
+        if (!state.activeComp) return;
+        const ratio = Number(els.playbackScrubber.value) / 1000;
+        const target = ratio * (state.activeComp.durationSeconds || 0);
+        audio.seek(target);
+    });
+
+    // Exports
+    els.btnExportMidi.addEventListener('click', () => {
+        if (!state.activeComp) return;
+        api.downloadFile(`/api/compositions/${state.activeComp.id}/midi`, `${state.activeComp.stem}.mid`)
+            .catch(err => showToast(err.message, true));
+    });
+
+    els.btnExportXml.addEventListener('click', () => {
+        if (!state.activeComp) return;
+        api.downloadFile(`/api/compositions/${state.activeComp.id}/musicxml`, `${state.activeComp.stem}.musicxml`)
+            .catch(err => showToast(err.message, true));
+    });
+
+    // Table filters
+    els.filterTrack.addEventListener('change', () => {
+        if (state.activeComp) renderNotesTable(state.activeComp);
+    });
+    els.filterBar.addEventListener('change', () => {
+        if (state.activeComp) renderNotesTable(state.activeComp);
+    });
+
+    // Piano roll tooltip & resize
+    els.canvas.addEventListener('mousemove', (e) => {
+        const rect = els.canvas.getBoundingClientRect();
+        const x = e.clientX - rect.left;
+        const y = e.clientY - rect.top;
+        const hit = [...state.pianoRollRects].reverse().find(r =>
+            x >= r.x && x <= r.x + r.w && y >= r.y - 2 && y <= r.y + r.h + 2
+        );
+        if (!hit) {
+            els.canvasTooltip.classList.add('hidden');
+            return;
+        }
+        const n = hit.note;
+        els.canvasTooltip.textContent = `${n.track.toUpperCase()} • ${n.noteName} (MIDI ${n.pitch}) • Bar ${n.bar} • Vel ${n.velocity}`;
+        els.canvasTooltip.style.left = `${Math.min(rect.width - 230, x + 12)}px`;
+        els.canvasTooltip.style.top = `${Math.max(8, y - 28)}px`;
+        els.canvasTooltip.classList.remove('hidden');
+    });
+
+    els.canvas.addEventListener('mouseleave', () => {
+        els.canvasTooltip.classList.add('hidden');
+    });
+
+    window.addEventListener('resize', () => {
+        if (state.activeComp) drawPianoRoll();
+    });
+
+    // History drawer
+    els.btnHistoryToggle.addEventListener('click', openHistoryDrawer);
+    els.btnCloseHistory.addEventListener('click', closeHistoryDrawer);
+    els.drawerBackdrop.addEventListener('click', closeHistoryDrawer);
+    els.historySearch.addEventListener('input', renderHistoryList);
+
+    // Auth modal
+    els.btnOpenAuth.addEventListener('click', () => openAuthModal('login'));
+    els.btnCloseAuth.addEventListener('click', closeAuthModal);
+    els.tabLogin.addEventListener('click', () => switchAuthTab('login'));
+    els.tabRegister.addEventListener('click', () => switchAuthTab('register'));
+
+    els.loginForm.addEventListener('submit', async (e) => {
+        e.preventDefault();
+        showErrorBox(els.loginError, '');
+        try {
+            const res = await api.login({
+                usernameOrEmail: els.loginIdentifier.value.trim(),
+                password: els.loginPassword.value
+            });
+            setToken(res.token);
+            state.user = res.user;
+            renderAuthState();
+            closeAuthModal();
+            await refreshHistory();
+            showToast(`Welcome back, ${res.user.username}`);
+        } catch (err) {
+            showErrorBox(els.loginError, err.message);
+        }
+    });
+
+    els.registerForm.addEventListener('submit', async (e) => {
+        e.preventDefault();
+        showErrorBox(els.registerError, '');
+        try {
+            const res = await api.register({
+                username: els.regUsername.value.trim(),
+                email: els.regEmail.value.trim(),
+                password: els.regPassword.value
+            });
+            setToken(res.token);
+            state.user = res.user;
+            renderAuthState();
+            closeAuthModal();
+            await refreshHistory();
+            showToast(`Account created for ${res.user.username}`);
+        } catch (err) {
+            showErrorBox(els.registerError, err.message);
+        }
+    });
+
+    els.btnLogout.addEventListener('click', () => {
+        audio.stop();
+        setToken(null);
+        state.user = null;
+        state.history = [];
+        renderAuthState();
+        showToast('Signed out');
+    });
+}
+
+// Init
+wireEvents();
+validateNotesLive();
+restoreSession();
