@@ -66,7 +66,7 @@ public class OllamaCreativeDirectorAdapter implements CreativeDirectorPort {
             String systemPrompt = """
                 You are a film score Creative Director. Return ONLY valid JSON with key "interpretations"
                 containing an array of objects with fields:
-                interpretationTitle, narrativeSummary, emotionalArc, mood (EMOTIONAL|ROMANTIC|SAD|DARK|HOPEFUL|EPIC),
+                interpretationTitle, narrativeSummary, emotionalArc, mood (EMOTIONAL|ROMANTIC|SAD|DARK|THRILLER|HORROR|HOPEFUL|EPIC),
                 bpm (40-180), motifLength (1-8), motifVariation (0-2), strings (bool), cello (bool), pads (bool), bass (bool).
                 """;
             String userPrompt = "Scene: " + request.sceneDescription()

@@ -1,6 +1,7 @@
 package com.cinematic.bgm.audio;
 
-import java.io.ByteArrayOutputStream;
+import java.io.BufferedInputStream;
+import java.io.EOFException;
 import java.io.IOException;
 import java.io.InputStream;
 import java.nio.ByteBuffer;
@@ -43,6 +44,7 @@ public final class SoundFontBank {
     private static final int OP_SAMPLE_ID = 53;
     private static final int OP_SAMPLE_MODES = 54;
     private static final int OP_SCALE_TUNING = 56;
+    private static final int OP_EXCLUSIVE_CLASS = 57;
     private static final int OP_OVERRIDING_ROOT_KEY = 58;
 
     private final String bankName;
@@ -82,11 +84,20 @@ public final class SoundFontBank {
     }
 
     /**
-     * Resolves matching sample zones for a given GM preset, MIDI pitch and velocity.
+     * Resolves matching sample zones for a given GM/percussion bank, preset program, MIDI pitch and velocity.
      */
     public List<ResolvedZone> resolveZones(int bank, int program, int midiKey, int velocity) {
         PresetDef preset = presets.get(presetKey(bank, program));
-        if (preset == null && bank != 0) {
+        if (preset == null && bank == 128) {
+            // Percussion bank: fall back to GM Orchestra Kit (128:048) or any percussion kit, never Bank 0 piano
+            preset = presets.get(presetKey(128, 48));
+            if (preset == null) {
+                preset = presets.values().stream()
+                    .filter(p -> p.bank == 128)
+                    .min(Comparator.comparingInt(p -> p.program))
+                    .orElse(null);
+            }
+        } else if (preset == null && bank != 0) {
             preset = presets.get(presetKey(0, program));
         }
         if (preset == null) {
@@ -152,7 +163,7 @@ public final class SoundFontBank {
             start, end, loopStart, loopEnd, iz.sampleModes,
             sampleRate, rootKey, coarseTune, fineTune, scaleTuning,
             panNorm, gain, delaySec, attackSec, holdSec, decaySec, sustainLevel, releaseSec,
-            cutoffHz, reverbSend
+            cutoffHz, reverbSend, iz.exclusiveClass
         );
     }
 
@@ -164,83 +175,128 @@ public final class SoundFontBank {
         return Math.max(minSec, Math.min(maxSec, sec));
     }
 
+    /**
+     * Loads a SoundFont 2.04 stream using chunked streaming so sdta.smpl PCM data is read
+     * directly into the primitive short[] pool without buffering the full SF2 file in RAM.
+     */
     public static SoundFontBank load(InputStream in) throws IOException {
-        byte[] data = readAllBytes(in);
-        if (data.length < 12) {
-            throw new IOException("Invalid SoundFont: file too short.");
-        }
-        ByteBuffer bb = ByteBuffer.wrap(data).order(ByteOrder.LITTLE_ENDIAN);
-        String riff = readTag(data, 0);
-        String sfbk = readTag(data, 8);
-        if (!"RIFF".equals(riff) || !"sfbk".equals(sfbk)) {
+        BufferedInputStream bin = (in instanceof BufferedInputStream b) ? b : new BufferedInputStream(in, 65536);
+        byte[] hdr12 = readFullyOrThrow(bin, 12);
+        String riff = readTag(hdr12, 0);
+        int riffSize = leInt(hdr12, 4);
+        String sfbk = readTag(hdr12, 8);
+        if (!"RIFF".equals(riff) || !"sfbk".equals(sfbk) || riffSize < 4) {
             throw new IOException("Invalid SoundFont header: expected RIFF/sfbk.");
         }
 
         String bankName = "SoundFont Bank";
         String copyright = "";
         short[] samplePool = new short[0];
-        Map<String, Slice> pdta = new HashMap<>();
+        Map<String, byte[]> pdta = new HashMap<>();
 
-        int pos = 12;
-        while (pos + 8 <= data.length) {
-            String cid = readTag(data, pos);
-            int size = bb.getInt(pos + 4);
-            int cstart = pos + 8;
-            int cend = Math.min(data.length, cstart + size);
+        long remainingRiff = riffSize - 4L;
+        byte[] chunkHdr = new byte[8];
+        while (remainingRiff >= 8L) {
+            readFully(bin, chunkHdr, 8);
+            remainingRiff -= 8L;
+            String cid = readTag(chunkHdr, 0);
+            int size = leInt(chunkHdr, 4);
+            if (size < 0 || size > remainingRiff) {
+                throw new IOException("Corrupt SF2 chunk length for " + cid + ": " + size);
+            }
+            int pad = size & 1;
 
-            if ("LIST".equals(cid) && cstart + 4 <= cend) {
-                String ltype = readTag(data, cstart);
-                int subPos = cstart + 4;
-                while (subPos + 8 <= cend) {
-                    String scid = readTag(data, subPos);
-                    int ssize = bb.getInt(subPos + 4);
-                    int sstart = subPos + 8;
-                    int send = Math.min(cend, sstart + ssize);
+            if ("LIST".equals(cid) && size >= 4) {
+                byte[] listTag = readFullyOrThrow(bin, 4);
+                String ltype = readTag(listTag, 0);
+                long listRem = size - 4L;
+                while (listRem >= 8L) {
+                    readFully(bin, chunkHdr, 8);
+                    listRem -= 8L;
+                    String scid = readTag(chunkHdr, 0);
+                    int ssize = leInt(chunkHdr, 4);
+                    if (ssize < 0 || ssize > listRem) {
+                        throw new IOException("Corrupt SF2 subchunk length for " + scid + ": " + ssize);
+                    }
+                    int spad = ssize & 1;
 
                     if ("INFO".equals(ltype)) {
-                        if ("INAM".equals(scid)) {
-                            bankName = readNullStr(data, sstart, send - sstart);
-                        } else if ("ICOP".equals(scid)) {
-                            copyright = readNullStr(data, sstart, send - sstart);
+                        if (("INAM".equals(scid) || "ICOP".equals(scid)) && ssize <= 16384) {
+                            byte[] infoBytes = readFullyOrThrow(bin, ssize);
+                            String val = readNullStr(infoBytes, 0, ssize);
+                            if ("INAM".equals(scid)) bankName = val;
+                            else copyright = val;
+                        } else {
+                            skipExactly(bin, ssize);
                         }
                     } else if ("sdta".equals(ltype) && "smpl".equals(scid)) {
-                        int nShorts = (send - sstart) / 2;
-                        samplePool = new short[nShorts];
-                        ByteBuffer sb = ByteBuffer.wrap(data, sstart, nShorts * 2).order(ByteOrder.LITTLE_ENDIAN);
-                        sb.asShortBuffer().get(samplePool);
-                    } else if ("pdta".equals(ltype)) {
-                        pdta.put(scid, new Slice(sstart, send - sstart));
+                        samplePool = streamSamplePool(bin, ssize);
+                    } else if ("pdta".equals(ltype) && !"pmod".equals(scid) && !"imod".equals(scid)) {
+                        pdta.put(scid, readFullyOrThrow(bin, ssize));
+                    } else {
+                        skipExactly(bin, ssize);
                     }
 
-                    subPos = send + (ssize & 1);
+                    if (spad > 0) skipExactly(bin, spad);
+                    listRem -= (long) ssize + spad;
                 }
+                if (listRem > 0) {
+                    skipExactly(bin, listRem);
+                }
+                if (pad > 0) skipExactly(bin, pad);
+                remainingRiff -= (long) size + pad;
+            } else {
+                skipExactly(bin, (long) size + pad);
+                remainingRiff -= (long) size + pad;
             }
-            pos = cend + (size & 1);
         }
 
-        if (samplePool.length == 0 || !pdta.containsKey("phdr") || !pdta.containsKey("shdr")) {
+        if (samplePool.length == 0 || !pdta.containsKey("phdr") || !pdta.containsKey("shdr")
+                || !pdta.containsKey("pbag") || !pdta.containsKey("pgen")
+                || !pdta.containsKey("inst") || !pdta.containsKey("ibag") || !pdta.containsKey("igen")) {
             throw new IOException("Incomplete SoundFont: missing sample pool or preset metadata.");
         }
 
-        List<SampleHeader> shdrs = parseSamples(data, pdta.get("shdr"));
-        List<GenPair> igens = parseGens(data, pdta.get("igen"));
-        List<int[]> ibags = parseBags(data, pdta.get("ibag"));
-        List<InstDef> insts = parseInstruments(data, pdta.get("inst"), ibags, igens, shdrs);
+        List<SampleHeader> shdrs = parseSamples(pdta.get("shdr"));
+        List<GenPair> igens = parseGens(pdta.get("igen"));
+        List<int[]> ibags = parseBags(pdta.get("ibag"));
+        List<InstDef> insts = parseInstruments(pdta.get("inst"), ibags, igens, shdrs);
 
-        List<GenPair> pgens = parseGens(data, pdta.get("pgen"));
-        List<int[]> pbags = parseBags(data, pdta.get("pbag"));
-        Map<Long, PresetDef> presetMap = parsePresets(data, pdta.get("phdr"), pbags, pgens, insts);
+        List<GenPair> pgens = parseGens(pdta.get("pgen"));
+        List<int[]> pbags = parseBags(pdta.get("pbag"));
+        Map<Long, PresetDef> presetMap = parsePresets(pdta.get("phdr"), pbags, pgens, insts);
 
         return new SoundFontBank(bankName, copyright, samplePool, presetMap);
     }
 
-    private static List<SampleHeader> parseSamples(byte[] data, Slice s) {
+    private static short[] streamSamplePool(InputStream in, int smplBytes) throws IOException {
+        int nShorts = smplBytes / 2;
+        short[] pool = new short[nShorts];
+        byte[] buf = new byte[65536];
+        int byteTotal = nShorts * 2;
+        int bytesDone = 0;
+        int shortIdx = 0;
+        while (bytesDone < byteTotal) {
+            int toRead = Math.min(buf.length, byteTotal - bytesDone);
+            readFully(in, buf, toRead);
+            for (int i = 0; i < toRead; i += 2) {
+                pool[shortIdx++] = (short) ((buf[i] & 0xFF) | (buf[i + 1] << 8));
+            }
+            bytesDone += toRead;
+        }
+        if ((smplBytes & 1) != 0) {
+            skipExactly(in, 1);
+        }
+        return pool;
+    }
+
+    private static List<SampleHeader> parseSamples(byte[] data) {
         int recSize = 46;
-        int count = s.len / recSize;
+        int count = data.length / recSize;
         List<SampleHeader> out = new ArrayList<>(count);
-        ByteBuffer bb = ByteBuffer.wrap(data, s.off, s.len).order(ByteOrder.LITTLE_ENDIAN);
+        ByteBuffer bb = ByteBuffer.wrap(data).order(ByteOrder.LITTLE_ENDIAN);
         for (int i = 0; i < count; i++) {
-            int base = s.off + i * recSize;
+            int base = i * recSize;
             String name = readNullStr(data, base, 20);
             int start = bb.getInt(base + 20);
             int end = bb.getInt(base + 24);
@@ -254,42 +310,42 @@ public final class SoundFontBank {
         return out;
     }
 
-    private static List<GenPair> parseGens(byte[] data, Slice s) {
-        int count = s.len / 4;
+    private static List<GenPair> parseGens(byte[] data) {
+        int count = data.length / 4;
         List<GenPair> out = new ArrayList<>(count);
-        ByteBuffer bb = ByteBuffer.wrap(data, s.off, s.len).order(ByteOrder.LITTLE_ENDIAN);
+        ByteBuffer bb = ByteBuffer.wrap(data).order(ByteOrder.LITTLE_ENDIAN);
         for (int i = 0; i < count; i++) {
-            int op = bb.getShort(s.off + i * 4) & 0xFFFF;
-            int raw = bb.getShort(s.off + i * 4 + 2) & 0xFFFF;
+            int op = bb.getShort(i * 4) & 0xFFFF;
+            int raw = bb.getShort(i * 4 + 2) & 0xFFFF;
             out.add(new GenPair(op, raw));
         }
         return out;
     }
 
-    private static List<int[]> parseBags(byte[] data, Slice s) {
-        int count = s.len / 4;
+    private static List<int[]> parseBags(byte[] data) {
+        int count = data.length / 4;
         List<int[]> out = new ArrayList<>(count);
-        ByteBuffer bb = ByteBuffer.wrap(data, s.off, s.len).order(ByteOrder.LITTLE_ENDIAN);
+        ByteBuffer bb = ByteBuffer.wrap(data).order(ByteOrder.LITTLE_ENDIAN);
         for (int i = 0; i < count; i++) {
-            int gNdx = bb.getShort(s.off + i * 4) & 0xFFFF;
-            int mNdx = bb.getShort(s.off + i * 4 + 2) & 0xFFFF;
+            int gNdx = bb.getShort(i * 4) & 0xFFFF;
+            int mNdx = bb.getShort(i * 4 + 2) & 0xFFFF;
             out.add(new int[]{gNdx, mNdx});
         }
         return out;
     }
 
     private static List<InstDef> parseInstruments(
-            byte[] data, Slice s, List<int[]> ibags, List<GenPair> igens, List<SampleHeader> shdrs) {
+            byte[] data, List<int[]> ibags, List<GenPair> igens, List<SampleHeader> shdrs) {
         int recSize = 22;
-        int count = s.len / recSize;
+        int count = data.length / recSize;
         List<InstDef> out = new ArrayList<>(Math.max(0, count - 1));
-        ByteBuffer bb = ByteBuffer.wrap(data, s.off, s.len).order(ByteOrder.LITTLE_ENDIAN);
+        ByteBuffer bb = ByteBuffer.wrap(data).order(ByteOrder.LITTLE_ENDIAN);
 
         for (int i = 0; i < count - 1; i++) {
-            int base = s.off + i * recSize;
+            int base = i * recSize;
             String name = readNullStr(data, base, 20);
             int bag0 = bb.getShort(base + 20) & 0xFFFF;
-            int bag1 = bb.getShort(s.off + (i + 1) * recSize + 20) & 0xFFFF;
+            int bag1 = bb.getShort((i + 1) * recSize + 20) & 0xFFFF;
 
             ZoneAccum global = new ZoneAccum(true);
             List<InstZone> zones = new ArrayList<>();
@@ -317,19 +373,19 @@ public final class SoundFontBank {
     }
 
     private static Map<Long, PresetDef> parsePresets(
-            byte[] data, Slice s, List<int[]> pbags, List<GenPair> pgens, List<InstDef> insts) {
+            byte[] data, List<int[]> pbags, List<GenPair> pgens, List<InstDef> insts) {
         int recSize = 38;
-        int count = s.len / recSize;
+        int count = data.length / recSize;
         Map<Long, PresetDef> map = new HashMap<>();
-        ByteBuffer bb = ByteBuffer.wrap(data, s.off, s.len).order(ByteOrder.LITTLE_ENDIAN);
+        ByteBuffer bb = ByteBuffer.wrap(data).order(ByteOrder.LITTLE_ENDIAN);
 
         for (int i = 0; i < count - 1; i++) {
-            int base = s.off + i * recSize;
+            int base = i * recSize;
             String name = readNullStr(data, base, 20);
             int program = bb.getShort(base + 20) & 0xFFFF;
             int bank = bb.getShort(base + 22) & 0xFFFF;
             int bag0 = bb.getShort(base + 24) & 0xFFFF;
-            int bag1 = bb.getShort(s.off + (i + 1) * recSize + 24) & 0xFFFF;
+            int bag1 = bb.getShort((i + 1) * recSize + 24) & 0xFFFF;
 
             ZoneAccum global = new ZoneAccum(false);
             List<PresetZone> zones = new ArrayList<>();
@@ -373,17 +429,43 @@ public final class SoundFontBank {
         return new String(data, off, end - off, StandardCharsets.ISO_8859_1).trim();
     }
 
-    private static byte[] readAllBytes(InputStream in) throws IOException {
-        ByteArrayOutputStream baos = new ByteArrayOutputStream(1024 * 1024);
-        byte[] buf = new byte[65536];
-        int n;
-        while ((n = in.read(buf)) != -1) {
-            baos.write(buf, 0, n);
-        }
-        return baos.toByteArray();
+    private static byte[] readFullyOrThrow(InputStream in, int len) throws IOException {
+        byte[] buf = new byte[len];
+        readFully(in, buf, len);
+        return buf;
     }
 
-    private record Slice(int off, int len) {}
+    private static void readFully(InputStream in, byte[] buf, int len) throws IOException {
+        int off = 0;
+        while (off < len) {
+            int n = in.read(buf, off, len - off);
+            if (n < 0) {
+                throw new EOFException("Unexpected end of SoundFont stream.");
+            }
+            off += n;
+        }
+    }
+
+    private static void skipExactly(InputStream in, long bytes) throws IOException {
+        long rem = bytes;
+        byte[] discard = null;
+        while (rem > 0) {
+            long skipped = in.skip(rem);
+            if (skipped > 0) {
+                rem -= skipped;
+            } else {
+                if (discard == null) discard = new byte[8192];
+                int n = in.read(discard, 0, (int) Math.min(discard.length, rem));
+                if (n < 0) throw new EOFException("Unexpected EOF while skipping SoundFont chunk.");
+                rem -= n;
+            }
+        }
+    }
+
+    private static int leInt(byte[] b, int off) {
+        return (b[off] & 0xFF) | ((b[off + 1] & 0xFF) << 8) | ((b[off + 2] & 0xFF) << 16) | ((b[off + 3] & 0xFF) << 24);
+    }
+
     private record GenPair(int op, int u16) {
         int s16() { return (short) u16; }
         int loByte() { return u16 & 0xFF; }
@@ -404,7 +486,7 @@ public final class SoundFontBank {
         int overridingRootKey, int coarseTune, int fineTune, int scaleTuning,
         int sampleModes, int pan, int initialAttenuation,
         int delayVolEnv, int attackVolEnv, int holdVolEnv, int decayVolEnv,
-        int sustainVolEnv, int releaseVolEnv, int initialFilterFc, int reverbSend
+        int sustainVolEnv, int releaseVolEnv, int initialFilterFc, int reverbSend, int exclusiveClass
     ) {}
 
     private record PresetZone(
@@ -434,7 +516,8 @@ public final class SoundFontBank {
         double sustainLevel,
         double releaseSec,
         double filterCutoffHz,
-        double reverbSend
+        double reverbSend,
+        int exclusiveClass
     ) {}
 
     private static final class ZoneAccum {
@@ -448,6 +531,7 @@ public final class SoundFontBank {
         int delayVolEnv, attackVolEnv, holdVolEnv, decayVolEnv, sustainVolEnv, releaseVolEnv;
         int initialFilterFc;
         int reverbSend = 0;
+        int exclusiveClass = 0;
         int instrumentId = -1;
         int sampleId = -1;
 
@@ -485,6 +569,7 @@ public final class SoundFontBank {
             c.decayVolEnv = decayVolEnv; c.sustainVolEnv = sustainVolEnv; c.releaseVolEnv = releaseVolEnv;
             c.initialFilterFc = initialFilterFc;
             c.reverbSend = reverbSend;
+            c.exclusiveClass = exclusiveClass;
             c.instrumentId = instrumentId;
             c.sampleId = sampleId;
             return c;
@@ -521,6 +606,7 @@ public final class SoundFontBank {
                     case OP_SAMPLE_ID -> sampleId = g.u16;
                     case OP_SAMPLE_MODES -> sampleModes = g.u16;
                     case OP_SCALE_TUNING -> scaleTuning = g.u16;
+                    case OP_EXCLUSIVE_CLASS -> exclusiveClass = g.u16;
                     case OP_OVERRIDING_ROOT_KEY -> overridingRootKey = g.s16();
                     default -> { /* ignore non-essential SF2 mod/envelope operators safely */ }
                 }
@@ -533,7 +619,7 @@ public final class SoundFontBank {
                 startOffset, endOffset, startLoopOffset, endLoopOffset,
                 overridingRootKey, coarseTune, fineTune, scaleTuning, sampleModes,
                 pan, initialAttenuation, delayVolEnv, attackVolEnv, holdVolEnv, decayVolEnv,
-                sustainVolEnv, releaseVolEnv, initialFilterFc, reverbSend
+                sustainVolEnv, releaseVolEnv, initialFilterFc, reverbSend, exclusiveClass
             );
         }
 

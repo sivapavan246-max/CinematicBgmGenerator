@@ -15,7 +15,7 @@ public class EngineController {
     @GetMapping("/metadata")
     public ResponseEntity<Map<String, Object>> metadata() {
         return ResponseEntity.ok(Map.of(
-            "moods", List.of("EMOTIONAL", "ROMANTIC", "SAD", "DARK", "HOPEFUL", "EPIC"),
+            "moods", List.of("EMOTIONAL", "ROMANTIC", "SAD", "DARK", "THRILLER", "HORROR", "HOPEFUL", "EPIC"),
             "tracks", List.of(
                 Map.of("id", "piano", "name", "Piano (Lead)", "program", 0, "optional", false),
                 Map.of("id", "strings", "name", "Strings", "program", 48, "optional", true),

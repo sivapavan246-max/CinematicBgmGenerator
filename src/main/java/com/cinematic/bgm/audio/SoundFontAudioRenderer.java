@@ -1,6 +1,7 @@
 package com.cinematic.bgm.audio;
 
 import com.cinematic.bgm.audio.AudioModels.*;
+import com.cinematic.bgm.audio.OrchestralInstrumentCatalog.InstrumentSpec;
 import com.cinematic.bgm.audio.SoundFontBank.ResolvedZone;
 import com.cinematic.bgm.engine.CinematicEngineCore.*;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -48,7 +49,7 @@ public class SoundFontAudioRenderer implements AudioRendererPort {
     public SoundFontAudioRenderer(
             ResourceLoader resourceLoader,
             @Value("${app.audio.enabled:true}") boolean enabled,
-            @Value("${app.audio.soundfont-path:classpath:soundfonts/cinematic-ensemble.sf2}") String soundFontPath,
+            @Value("${app.audio.soundfont-path:classpath:soundfonts/darkwood-orchestral.sf2}") String soundFontPath,
             @Value("${app.audio.max-render-duration-seconds:270}") double maxRenderDurationSeconds,
             @Value("${app.audio.max-render-samples:11907000}") int maxRenderSamples) {
         this.resourceLoader = resourceLoader;
@@ -62,14 +63,22 @@ public class SoundFontAudioRenderer implements AudioRendererPort {
     public AudioRendererInfo rendererInfo() {
         SoundFontBank bank = cachedBank;
         boolean loaded = bank != null;
+        boolean legacySf2 = soundFontPath != null && soundFontPath.contains("cinematic-ensemble");
+        String defaultBankLabel = legacySf2
+            ? "Cinematic Ensemble Subset (Lazy-Loaded MIT FluidR3_GM)"
+            : "Darkwood Orchestral (Curated FluidR3 GM, Lazy-Loaded)";
+        List<String> defaultPresets = legacySf2
+            ? List.of("000:000 Yamaha Grand Piano", "000:042 Cello", "000:043 Contrabass", "000:048 Strings", "000:089 Warm Pad")
+            : OrchestralInstrumentCatalog.curatedPresetSummaries();
+
         return new AudioRendererInfo(
             enabled,
             RENDERER_ID,
             RENDERER_NAME,
-            loaded ? bank.bankName() : "Cinematic Ensemble Subset (Lazy-Loaded MIT FluidR3_GM)",
+            loaded ? bank.bankName() : defaultBankLabel,
             loaded && !bank.copyright().isBlank() ? bank.copyright() : "MIT License (FluidR3_GM subset, Frank Wen)",
             loaded,
-            loaded ? bank.listPresetSummaries() : List.of("000:000 Yamaha Grand Piano", "000:042 Cello", "000:043 Contrabass", "000:048 Strings", "000:089 Warm Pad"),
+            loaded ? bank.listPresetSummaries() : defaultPresets,
             List.of("WAV", "MP3"),
             "LGPL v2.1+ (io.github.raphimc:jump3r Pure-Java LAME 3.98.4)",
             bankLoadWarning != null
@@ -106,15 +115,15 @@ public class SoundFontAudioRenderer implements AudioRendererPort {
         SoundFontBank bank = ensureSoundFontLoaded();
         boolean usingSf2 = bank != null;
 
-        Map<String, TrackMixSetting> mixMap = normalizeMixer(request.mixer());
+        Map<String, TrackMixSetting> mixMap = normalizeMixer(request.mixer(), arr.notes);
         boolean anySolo = mixMap.values().stream().anyMatch(TrackMixSetting::solo);
 
-        // Compute active tracks and gains once
+        // Compute active tracks and gains dynamically across core + extended orchestral tracks
         Map<String, Double> trackGain = new HashMap<>();
-        for (String t : List.of("piano", "strings", "cello", "pad", "bass")) {
-            TrackMixSetting m = mixMap.get(t);
+        for (Map.Entry<String, TrackMixSetting> entry : mixMap.entrySet()) {
+            TrackMixSetting m = entry.getValue();
             boolean active = anySolo ? (m.solo() && !m.muted()) : !m.muted();
-            trackGain.put(t, active ? Math.pow(10.0, m.volumeDb() / 20.0) : 0.0);
+            trackGain.put(entry.getKey(), active ? Math.pow(10.0, m.volumeDb() / 20.0) : 0.0);
         }
 
         double scoreDuration = estimateScoreDurationSeconds(arr);
@@ -149,7 +158,9 @@ public class SoundFontAudioRenderer implements AudioRendererPort {
         sortCcMap(cc64ByChannel);
 
         List<TrackNoteInfo> playable = arr.notes.stream()
-            .filter(n -> n.pitch >= 0 && trackGain.getOrDefault(n.track, 0.0) > 0.0)
+            .filter(n -> n.pitch >= 0
+                && trackGain.getOrDefault(OrchestralInstrumentCatalog.normalizeTrackKey(n.track), 0.0) > 0.0)
+            .sorted(Comparator.comparingDouble((TrackNoteInfo n) -> n.startSeconds))
             .toList();
 
         report(progressListener, "Synthesizing orchestral voices", 15);
@@ -158,8 +169,42 @@ public class SoundFontAudioRenderer implements AudioRendererPort {
         int totalPlayable = Math.max(1, playable.size());
         short[] pool = usingSf2 ? bank.samplePool() : null;
 
+        // Pre-resolve SF2 zones once in chronological order so exclusive-class chokes (e.g. hi-hat open->closed) resolve cleanly
+        record PlayableItem(TrackNoteInfo note, String normTrack, InstrumentSpec spec,
+                            int effectiveChannel, int effectiveBank, int effectiveProgram,
+                            List<ResolvedZone> zones) {}
+        List<PlayableItem> resolvedItems = new ArrayList<>(playable.size());
+        Map<Long, List<Double>> exclTimes = new HashMap<>();
+        Set<String> activePlayableTracks = new HashSet<>();
+
         for (TrackNoteInfo note : playable) {
-            double tg = trackGain.getOrDefault(note.track, 0.0);
+            String normTrack = OrchestralInstrumentCatalog.normalizeTrackKey(note.track);
+            activePlayableTracks.add(normTrack);
+            InstrumentSpec spec = OrchestralInstrumentCatalog.lookupByTrack(normTrack);
+            boolean perc = OrchestralInstrumentCatalog.isPercussion(note.channel, note.bank, normTrack);
+            int effectiveBank = perc ? OrchestralInstrumentCatalog.PERCUSSION_BANK : Math.max(0, note.bank);
+            int effectiveChannel = perc ? OrchestralInstrumentCatalog.PERCUSSION_CHANNEL : Math.max(0, Math.min(15, note.channel));
+            int effectiveProgram = resolveProgram(note, normTrack, spec, perc);
+            List<ResolvedZone> zones = usingSf2
+                ? bank.resolveZones(effectiveBank, effectiveProgram, note.pitch, note.velocity)
+                : List.of();
+            resolvedItems.add(new PlayableItem(note, normTrack, spec, effectiveChannel, effectiveBank, effectiveProgram, zones));
+            for (ResolvedZone z : zones) {
+                if (z.exclusiveClass() > 0) {
+                    long gKey = (((long) effectiveChannel) << 16) | (z.exclusiveClass() & 0xFFFFL);
+                    exclTimes.computeIfAbsent(gKey, k -> new ArrayList<>()).add(Math.max(0.0, note.startSeconds));
+                }
+            }
+        }
+
+        int activeTrackCount = activePlayableTracks.size();
+        double ensembleHeadroom = activeTrackCount <= 5
+            ? 1.0
+            : Math.max(0.66, Math.sqrt(5.0 / activeTrackCount));
+
+        for (PlayableItem item : resolvedItems) {
+            TrackNoteInfo note = item.note();
+            double tg = trackGain.getOrDefault(item.normTrack(), 0.0) * ensembleHeadroom;
             if (tg <= 0.0) {
                 noteIdx++;
                 continue;
@@ -168,33 +213,28 @@ public class SoundFontAudioRenderer implements AudioRendererPort {
             double noteStartSec = Math.max(0.0, note.startSeconds);
             double noteEndSec = Math.max(noteStartSec + 0.05, note.startSeconds + note.durationSeconds);
 
-            // Extend note release point if CC64 Sustain Pedal is down at note-off
-            double releaseTriggerSec = resolveSustainHoldEnd(
-                cc64ByChannel.get(note.channel), noteEndSec, scoreDuration + 0.4
-            );
+            // Extend note release point if CC64 Sustain Pedal is down at note-off (disabled on Ch 9 percussion hits)
+            double releaseTriggerSec = item.effectiveChannel() == OrchestralInstrumentCatalog.PERCUSSION_CHANNEL
+                ? noteEndSec
+                : resolveSustainHoldEnd(cc64ByChannel.get(note.channel), noteEndSec, scoreDuration + 0.4);
 
             List<CcPoint> chCc11 = cc11ByChannel.get(note.channel);
             List<CcPoint> chCc1 = cc1ByChannel.get(note.channel);
 
-            double trackPan = defaultTrackPan(note.track);
-            double trackReverbBase = defaultTrackReverbSend(note.track);
+            double trackPan = item.spec().defaultPan();
+            double trackReverbBase = item.spec().defaultReverbSend();
+            double baseTrim = item.spec().baseTrim();
 
-            if (usingSf2) {
-                List<ResolvedZone> zones = bank.resolveZones(0, note.program, note.pitch, note.velocity);
-                if (!zones.isEmpty()) {
-                    double zoneNorm = zones.size() > 2 ? (1.4 / Math.sqrt(zones.size())) : 1.0;
-                    for (ResolvedZone z : zones) {
-                        renderSf2Zone(
-                            pool, z, note, noteStartSec, releaseTriggerSec,
-                            tg * zoneNorm, trackPan, trackReverbBase,
-                            chCc11, chCc1,
-                            dryLeft, dryRight, sendMono, totalSamples
-                        );
-                    }
-                } else {
-                    renderAdditiveFallbackNote(
-                        note, noteStartSec, releaseTriggerSec, tg, trackPan, trackReverbBase,
-                        chCc11, chCc1, dryLeft, dryRight, sendMono, totalSamples
+            if (usingSf2 && !item.zones().isEmpty()) {
+                List<ResolvedZone> zones = item.zones();
+                double zoneNorm = zones.size() > 2 ? (1.4 / Math.sqrt(zones.size())) : 1.0;
+                for (ResolvedZone z : zones) {
+                    double chokeSec = findExclusiveChokeTime(exclTimes, item.effectiveChannel(), z.exclusiveClass(), noteStartSec);
+                    renderSf2Zone(
+                        pool, z, note, baseTrim, noteStartSec, releaseTriggerSec, chokeSec,
+                        tg * zoneNorm, trackPan, trackReverbBase,
+                        chCc11, chCc1,
+                        dryLeft, dryRight, sendMono, totalSamples
                     );
                 }
             } else {
@@ -318,8 +358,10 @@ public class SoundFontAudioRenderer implements AudioRendererPort {
             short[] pool,
             ResolvedZone z,
             TrackNoteInfo note,
+            double baseTrim,
             double noteStartSec,
             double releaseTriggerSec,
+            double chokeEndSec,
             double trackGain,
             double trackPan,
             double trackReverbBase,
@@ -345,10 +387,17 @@ public class SoundFontAudioRenderer implements AudioRendererPort {
 
         int releaseStartSample = Math.max(beginSample + 1, (int) Math.round(releaseTriggerSec * SAMPLE_RATE));
         int renderEndSample = Math.min(totalSamples, releaseStartSample + (int) Math.ceil(releaseSamples) + 64);
+        int chokeFadeSamples = Math.max(1, (int) Math.round(0.008 * SAMPLE_RATE));
+        int chokeStopSample = chokeEndSec > 0.0
+            ? Math.max(beginSample + 1, Math.min(totalSamples, (int) Math.round(chokeEndSec * SAMPLE_RATE) + chokeFadeSamples))
+            : Integer.MAX_VALUE;
+        if (chokeStopSample < renderEndSample) {
+            renderEndSample = chokeStopSample;
+        }
 
         // Velocity scaling (MIDI concave-like curve: vel=127 -> 1.0, vel=40 -> 0.35)
         double velNorm = Math.max(0.05, note.velocity / 127.0);
-        double velAmp = Math.pow(velNorm, 1.35) * trackGain * z.gain() * trackBaseTrim(note.track);
+        double velAmp = Math.pow(velNorm, 1.35) * trackGain * z.gain() * baseTrim;
 
         // Stereo pan combining track seating + SF2 zone pan (L/R stereo pairs in FluidR3 have -500/+500!)
         double combinedPan = Math.max(-1.0, Math.min(1.0, trackPan * 0.45 + z.panNorm() * 0.85));
@@ -415,6 +464,9 @@ public class SoundFontAudioRenderer implements AudioRendererPort {
                 double relElapsed = s - releaseStartSample;
                 env = envReleaseStartVal * Math.exp(-4.6 * relElapsed / releaseSamples);
                 if (env < 0.00025) break;
+            }
+            if (chokeStopSample < Integer.MAX_VALUE && s >= chokeStopSample - chokeFadeSamples) {
+                env *= Math.max(0.0, (chokeStopSample - s) / (double) chokeFadeSamples);
             }
 
             // Sample playback & looping
@@ -521,37 +573,46 @@ public class SoundFontAudioRenderer implements AudioRendererPort {
         }
     }
 
+    private static int resolveProgram(TrackNoteInfo note, String normTrack, InstrumentSpec spec, boolean perc) {
+        if (perc) {
+            return note.program > 0
+                ? Math.min(127, note.program)
+                : OrchestralInstrumentCatalog.ORCHESTRA_KIT_PROGRAM;
+        }
+        if (note.program > 0 || "piano".equals(normTrack) || note.bank > 0) {
+            return Math.max(0, Math.min(127, note.program));
+        }
+        return spec.program();
+    }
+
+    private static double findExclusiveChokeTime(
+            Map<Long, List<Double>> exclTimes, int channel, int exclusiveClass, double noteStartSec) {
+        if (exclusiveClass <= 0) {
+            return -1.0;
+        }
+        long gKey = (((long) channel) << 16) | (exclusiveClass & 0xFFFFL);
+        List<Double> times = exclTimes.get(gKey);
+        if (times == null || times.size() <= 1) {
+            return -1.0;
+        }
+        for (double t : times) {
+            if (t > noteStartSec + 0.002) {
+                return t;
+            }
+        }
+        return -1.0;
+    }
+
     private static double trackBaseTrim(String track) {
-        return switch (track == null ? "" : track) {
-            case "piano" -> 0.56;
-            case "strings" -> 0.44;
-            case "cello" -> 0.48;
-            case "pad" -> 0.40;
-            case "bass" -> 0.55;
-            default -> 0.45;
-        };
+        return OrchestralInstrumentCatalog.lookupByTrack(track).baseTrim();
     }
 
     private static double defaultTrackPan(String track) {
-        return switch (track == null ? "" : track) {
-            case "piano" -> -0.04;
-            case "strings" -> -0.18;
-            case "cello" -> 0.24;
-            case "pad" -> 0.0;
-            case "bass" -> 0.0;
-            default -> 0.0;
-        };
+        return OrchestralInstrumentCatalog.lookupByTrack(track).defaultPan();
     }
 
     private static double defaultTrackReverbSend(String track) {
-        return switch (track == null ? "" : track) {
-            case "piano" -> 0.30;
-            case "strings" -> 0.48;
-            case "cello" -> 0.40;
-            case "pad" -> 0.55;
-            case "bass" -> 0.15;
-            default -> 0.30;
-        };
+        return OrchestralInstrumentCatalog.lookupByTrack(track).defaultReverbSend();
     }
 
     private static double resolveSustainHoldEnd(List<CcPoint> cc64, double noteOffSec, double maxSec) {
@@ -606,11 +667,30 @@ public class SoundFontAudioRenderer implements AudioRendererPort {
         }
     }
 
-    private static Map<String, TrackMixSetting> normalizeMixer(Map<String, TrackMixSetting> raw) {
+    private static Map<String, TrackMixSetting> normalizeMixer(
+            Map<String, TrackMixSetting> raw, List<TrackNoteInfo> notes) {
         Map<String, TrackMixSetting> out = new LinkedHashMap<>();
-        for (String t : List.of("piano", "strings", "cello", "pad", "bass")) {
-            TrackMixSetting val = (raw != null && raw.get(t) != null)
-                ? raw.get(t).sanitized()
+        Set<String> trackKeys = new LinkedHashSet<>(List.of("piano", "strings", "cello", "pad", "bass"));
+        if (notes != null) {
+            for (TrackNoteInfo n : notes) {
+                if (n.track != null && !n.track.isBlank()) {
+                    trackKeys.add(OrchestralInstrumentCatalog.normalizeTrackKey(n.track));
+                }
+            }
+        }
+        Map<String, TrackMixSetting> normRaw = new LinkedHashMap<>();
+        if (raw != null) {
+            for (Map.Entry<String, TrackMixSetting> e : raw.entrySet()) {
+                if (e.getKey() != null && !e.getKey().isBlank() && e.getValue() != null) {
+                    String k = OrchestralInstrumentCatalog.normalizeTrackKey(e.getKey());
+                    trackKeys.add(k);
+                    normRaw.put(k, e.getValue());
+                }
+            }
+        }
+        for (String t : trackKeys) {
+            TrackMixSetting val = normRaw.containsKey(t)
+                ? normRaw.get(t).sanitized()
                 : TrackMixSetting.defaults(t);
             out.put(t, val);
         }

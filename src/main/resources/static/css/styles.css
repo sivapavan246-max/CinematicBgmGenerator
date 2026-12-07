@@ -460,7 +460,7 @@ input[type="range"] {
 
 .mood-grid {
     display: grid;
-    grid-template-columns: repeat(3, 1fr);
+    grid-template-columns: repeat(4, minmax(0, 1fr));
     gap: 0.4rem;
 }
 
@@ -469,11 +469,15 @@ input[type="range"] {
     color: var(--text-secondary);
     border: 1px solid var(--border);
     border-radius: var(--radius-sm);
-    padding: 0.45rem 0.35rem;
-    font-size: 0.78rem;
+    padding: 0.45rem 0.25rem;
+    font-size: 0.76rem;
     font-weight: 500;
     cursor: pointer;
     transition: all 0.15s ease;
+    text-align: center;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
 }
 
 .mood-btn:hover {
@@ -985,6 +989,40 @@ input[type="range"] {
     gap: 0.65rem;
 }
 
+.mixer-grid.symphonic-mixer {
+    grid-template-columns: repeat(auto-fill, minmax(156px, 1fr));
+}
+
+.symphonic-engine-bar {
+    background: var(--bg-input);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-sm);
+    padding: 0.55rem 0.75rem;
+    margin-bottom: 0.8rem;
+}
+
+.symphonic-engine-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.6rem;
+    flex-wrap: wrap;
+}
+
+.mode-badge.symphonic {
+    border-color: rgba(245, 158, 11, 0.45);
+    background: rgba(245, 158, 11, 0.14);
+    color: #fcd34d;
+}
+
+.mixer-strip-meta {
+    font-size: 0.68rem;
+    color: var(--text-muted);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
 .mixer-strip {
     background: var(--bg-input);
     border: 1px solid var(--border);
@@ -1008,14 +1046,21 @@ input[type="range"] {
     display: flex;
     align-items: center;
     justify-content: space-between;
+    gap: 0.35rem;
     font-size: 0.82rem;
     font-weight: 600;
+}
+
+.mixer-top .mono-val {
+    white-space: nowrap;
+    flex-shrink: 0;
 }
 
 .mixer-title {
     display: flex;
     align-items: center;
     gap: 0.4rem;
+    min-width: 0;
 }
 
 .mixer-btns {
@@ -1740,7 +1785,8 @@ input[type="range"] {
     .panel {
         padding: 0.9rem;
     }
-    .mixer-grid {
+    .mixer-grid,
+    .mixer-grid.symphonic-mixer {
         grid-template-columns: 1fr;
     }
     .batch-item {
@@ -1767,6 +1813,9 @@ input[type="range"] {
 }
 
 @media (max-width: 400px) {
+    .mood-grid {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
     .topbar-actions {
         width: 100%;
         justify-content: flex-start;

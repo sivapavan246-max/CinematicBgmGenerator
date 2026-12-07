@@ -21,7 +21,7 @@
                     <span class="brand-primary">Darkwood</span>
                     <span class="brand-secondary">Orchestral Engine</span>
                 </h1>
-                <p class="subtitle">Multi-Track Orchestral Sketch Engine &bull; Tone.js Studio</p>
+                <p class="subtitle">Multi-Track Orchestral Sketch Engine &bull; Tone.js &amp; Sampled SF2 Studio</p>
             </div>
         </div>
 
@@ -181,6 +181,8 @@
                         <button type="button" class="mood-btn" data-mood="ROMANTIC">Romantic</button>
                         <button type="button" class="mood-btn" data-mood="SAD">Sad</button>
                         <button type="button" class="mood-btn" data-mood="DARK">Dark</button>
+                        <button type="button" class="mood-btn" data-mood="THRILLER">Thriller</button>
+                        <button type="button" class="mood-btn" data-mood="HORROR">Horror</button>
                         <button type="button" class="mood-btn" data-mood="HOPEFUL">Hopeful</button>
                         <button type="button" class="mood-btn" data-mood="EPIC">Epic</button>
                     </div>
@@ -219,6 +221,17 @@
                 </div>
 
                 <div class="divider"></div>
+
+                <div class="field-group">
+                    <label for="input-orchestration-mode">Orchestration Mode</label>
+                    <select id="input-orchestration-mode">
+                        <option value="CLASSIC_5" selected>Classic 5-Track (Default &bull; Fast Synth)</option>
+                        <option value="SYMPHONIC_ORCHESTRA">Symphonic Orchestra (Sampled SF2 &bull; 18 Instruments)</option>
+                    </select>
+                    <small id="orchestration-mode-hint" class="muted" style="display:block; margin-top:0.25rem; font-size:0.75rem;">
+                        Classic 5-Track plays instantly via Tone.js (0 MB download). Symphonic Orchestra unlocks Hollywood strings, brass &amp; orchestral percussion using our sampled Darkwood SF2.
+                    </small>
+                </div>
 
                 <h3>Orchestration Tracks</h3>
                 <div class="track-toggles">
@@ -325,6 +338,7 @@
                         <div class="cue-title-row">
                             <h2 id="cue-title">Cinematic_00001</h2>
                             <span id="cue-mood-badge" class="mood-badge">EMOTIONAL</span>
+                            <span id="cue-mode-badge" class="variation-badge mode-badge hidden">Classic 5</span>
                             <span id="cue-scale-badge" class="variation-badge hidden">Scale</span>
                             <span id="cue-variation-label" class="variation-badge hidden">Variation</span>
                             <span id="cue-selected-badge" class="selected-badge hidden">&#10003; Selected</span>
@@ -392,6 +406,23 @@
                         <input id="playback-scrubber" type="range" min="0" max="1000" value="0">
                     </div>
 
+                    <div id="symphonic-engine-bar" class="symphonic-engine-bar hidden" aria-live="polite">
+                        <div class="symphonic-engine-row">
+                            <span id="sf2-engine-pill" class="state-pill">Tone.js</span>
+                            <span id="sf2-status-text" class="muted small">Ready</span>
+                        </div>
+                        <div id="sf2-progress-wrap" class="generation-progress hidden" style="margin-top:0.45rem;">
+                            <div class="progress-header">
+                                <span>Loading Orchestral Samples</span>
+                                <span id="sf2-progress-pct" class="mono-val">0%</span>
+                            </div>
+                            <div class="progress-track">
+                                <div id="sf2-progress-fill" class="progress-fill" style="width:0%;"></div>
+                            </div>
+                        </div>
+                        <div id="sf2-error-box" class="alert alert-error hidden" style="margin-top:0.45rem;"></div>
+                    </div>
+
                     <div class="mixer-grid" id="mixer-grid">
                         <!-- Rendered dynamically per 5 tracks -->
                     </div>
@@ -448,9 +479,9 @@
 
                 <!-- Piano Roll Visualization -->
                 <div class="panel pianoroll-panel">
-                    <div class="panel-header">
-                        <h3>5-Track Piano Roll</h3>
-                        <div class="legend">
+                    <div class="panel-header wrap">
+                        <h3 id="piano-roll-title">5-Track Piano Roll</h3>
+                        <div id="piano-roll-legend" class="legend">
                             <span><i class="dot dot-piano"></i>Piano</span>
                             <span><i class="dot dot-strings"></i>Strings</span>
                             <span><i class="dot dot-cello"></i>Cello</span>

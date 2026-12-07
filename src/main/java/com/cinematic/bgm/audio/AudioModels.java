@@ -47,14 +47,7 @@ public final class AudioModels {
 
     public record TrackMixSetting(boolean muted, boolean solo, double volumeDb) {
         public static TrackMixSetting defaults(String track) {
-            double defaultDb = switch (track == null ? "" : track) {
-                case "piano" -> -2.0;
-                case "strings" -> -7.0;
-                case "cello" -> -5.5;
-                case "pad" -> -11.0;
-                case "bass" -> -4.5;
-                default -> -4.0;
-            };
+            double defaultDb = OrchestralInstrumentCatalog.lookupByTrack(track).defaultVolumeDb();
             return new TrackMixSetting(false, false, defaultDb);
         }
 

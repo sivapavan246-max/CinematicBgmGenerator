@@ -97,7 +97,9 @@ public final class SemanticSceneAnalyzer {
     private static final Map<String, List<String>> MOOD_KEYWORDS = Map.of(
         "SAD", List.of("sad", "grief", "loss", "lonely", "solitude", "cry", "tears", "funeral", "farewell", "goodbye", "mourning", "melancholy", "tragic", "tragedy", "heartbreak", "winter", "rain", "sorrow", "sorrowful", "desolate", "bereft", "weeping", "aching"),
         "ROMANTIC", List.of("love", "romantic", "embrace", "kiss", "tender", "wedding", "sunset", "gentle", "warm", "affection", "passion", "intimate", "beloved", "rose", "heart", "lullaby", "cradle", "serenade"),
-        "DARK", List.of("dark", "darkness", "shadow", "horror", "thriller", "betrayal", "ominous", "storm", "abyss", "suspense", "suspenseful", "dungeon", "creep", "fear", "ghost", "noir", "tension", "tense", "cursed", "ritual", "haunted", "dread", "sinister", "nightmare"),
+        "DARK", List.of("dark", "darkness", "shadow", "betrayal", "ominous", "storm", "abyss", "suspenseful", "dungeon", "creep", "fear", "noir", "tension", "tense", "cursed", "ritual", "dread", "sinister"),
+        "THRILLER", List.of("thriller", "paranoia", "suspicion", "watching", "following", "stalk", "stalker", "detective", "countdown", "timer", "trapped", "ticking", "intruder", "footsteps", "behind them", "suspense"),
+        "HORROR", List.of("horror", "haunted", "mansion", "ghost", "supernatural", "whisper", "creak", "unnatural", "should not exist", "nightmare", "terror", "terrifying", "demon", "possession", "silhouette"),
         "HOPEFUL", List.of("hope", "hopeful", "dawn", "sunrise", "rebirth", "journey", "horizon", "freedom", "soar", "fly", "miracle", "light", "healing", "peace", "peaceful", "awaken", "wonder", "magic", "space", "radiant", "bloom"),
         "EPIC", List.of("epic", "battle", "war", "hero", "heroic", "triumph", "victory", "trailer", "clash", "titan", "army", "kingdom", "glory", "chase", "pursuit", "climactic", "thunder", "colossal", "erupts", "conquest", "rebellion", "urgent", "relentless"),
         "EMOTIONAL", List.of("emotional", "memory", "memories", "nostalgia", "letter", "dream", "reflection", "bittersweet", "cinema", "drama", "story", "soul", "stillness", "fragile", "quiet", "aftermath")
@@ -163,7 +165,7 @@ public final class SemanticSceneAnalyzer {
         LinkedHashSet<String> negatedThemes = new LinkedHashSet<>();
 
         Map<String, Integer> globalMoodScores = new LinkedHashMap<>();
-        for (String m : List.of("SAD", "DARK", "HOPEFUL", "ROMANTIC", "EPIC", "EMOTIONAL")) {
+        for (String m : List.of("SAD", "DARK", "THRILLER", "HORROR", "HOPEFUL", "ROMANTIC", "EPIC", "EMOTIONAL")) {
             globalMoodScores.put(m, 0);
         }
 
@@ -370,6 +372,8 @@ public final class SemanticSceneAnalyzer {
             case "EMOTIONAL" -> 80;
             case "HOPEFUL" -> 92;
             case "DARK" -> 84;
+            case "THRILLER" -> 88;
+            case "HORROR" -> 60;
             case "EPIC" -> 114;
             default -> 82;
         };
@@ -443,8 +447,13 @@ public final class SemanticSceneAnalyzer {
         }
 
         EndingStyle recEnding = detectEndingStyle(lower, closeClause);
+        if ("THRILLER".equals(detectedMood) || "HORROR".equals(detectedMood)) {
+            recEnding = EndingStyle.UNRESOLVED_SUSPENSE;
+        }
         HarmonicStrategy recHarmonicStrategy;
-        if (recEnding == EndingStyle.UNRESOLVED_SUSPENSE || (closeClause.tensionScore() > 0 && "DARK".equals(detectedMood))) {
+        if ("THRILLER".equals(detectedMood) || "HORROR".equals(detectedMood)) {
+            recHarmonicStrategy = HarmonicStrategy.TENSE_CHROMATIC_COLOR;
+        } else if (recEnding == EndingStyle.UNRESOLVED_SUSPENSE || (closeClause.tensionScore() > 0 && "DARK".equals(detectedMood))) {
             recHarmonicStrategy = HarmonicStrategy.SUSPENSE_PEDAL;
         } else if (primaryScale.scaleType() == ScaleType.PHRYGIAN || primaryScale.scaleType() == ScaleType.HARMONIC_MINOR || primaryScale.scaleType() == ScaleType.LOCRIAN) {
             recHarmonicStrategy = HarmonicStrategy.TENSE_CHROMATIC_COLOR;
@@ -565,6 +574,8 @@ public final class SemanticSceneAnalyzer {
         return switch (mood) {
             case "SAD" -> SCALE_CATALOG.get("A_MINOR");
             case "DARK" -> SCALE_CATALOG.get("C_SHARP_PHRYGIAN");
+            case "THRILLER" -> SCALE_CATALOG.get("A_HARMONIC_MINOR");
+            case "HORROR" -> SCALE_CATALOG.get("C_SHARP_PHRYGIAN");
             case "HOPEFUL" -> SCALE_CATALOG.get("F_LYDIAN");
             case "ROMANTIC" -> SCALE_CATALOG.get("C_MAJOR_PENTATONIC");
             case "EPIC" -> SCALE_CATALOG.get("D_DORIAN");
@@ -720,6 +731,8 @@ public final class SemanticSceneAnalyzer {
         return switch (mood) {
             case "SAD" -> "EMOTIONAL";
             case "DARK" -> "EPIC";
+            case "THRILLER" -> "DARK";
+            case "HORROR" -> "THRILLER";
             case "EPIC" -> "HOPEFUL";
             case "HOPEFUL" -> "ROMANTIC";
             case "ROMANTIC" -> "EMOTIONAL";

@@ -159,19 +159,26 @@ public final class MotifSentenceEngine {
             double moodDescWeight,
             Random rng) {
 
+        CreativeDirectionProfile dirProfile = CinematicEngineCore.resolveDirectionProfile(config);
+        SceneTensionAnalyzer.SceneCompositionDirective sceneDir = SceneTensionAnalyzer.analyze(config);
+        boolean directionActive = dirProfile.active() || sceneDir.active();
+        boolean symphonicMode = config.orchestrationMode != null
+            && config.orchestrationMode.trim().toUpperCase(Locale.ROOT).contains("SYMPHONIC");
+        boolean enhancedIntelligence = directionActive || symphonicMode;
+
         int totalBars = config.bars;
-        int registerAnchor = chooseRegisterAnchor(contourProfile, archetype, rng);
+        int moodCenter = MoodCompositionProfile.resolve(config.mood).preferredRegisterCenter();
+        int registerAnchor = enhancedIntelligence
+            ? chooseRegisterAnchor(contourProfile, archetype, moodCenter, rng)
+            : chooseLegacyRegisterAnchor(contourProfile, archetype, rng);
         int tonicCenter = nearestTonic(melodyPool, tonic, registerAnchor - 2);
         DiatonicChord bar0Chord = barChords.get(0);
-
-        CreativeDirectionProfile dirProfile = CinematicEngineCore.resolveDirectionProfile(config);
-        boolean directionActive = dirProfile.active();
 
         // 1. Construct structured Seed MotifCell in Bar 0 (valid durations, Beat-1 chord anchor)
         int[] seedRhythm = chooseSeedRhythm(config, rhythmProfile, archetype, rng);
         MotifCell motifCell = buildSeedMotifCell(
             config, seedRhythm, melodyPool, tonicCenter, bar0Chord,
-            contourProfile, moodAscWeight, moodDescWeight, directionActive, rng
+            contourProfile, moodAscWeight, moodDescWeight, directionActive, sceneDir, rng
         );
 
         SectionArcInfo sec0 = sectionForBar(sections, 1);
@@ -193,8 +200,8 @@ public final class MotifSentenceEngine {
         int previousPitch = lastSoundingPitch(bar0Events, tonicCenter);
         boolean nextNeedsResolution = false;
 
-        boolean unresolvedEnding = directionActive
-            && dirProfile.endingStyle() == EndingStyle.UNRESOLVED_SUSPENSE;
+        boolean unresolvedEnding = (directionActive && dirProfile.endingStyle() == EndingStyle.UNRESOLVED_SUSPENSE)
+            || (sceneDir.active() && sceneDir.endingStyle() == EndingStyle.UNRESOLVED_SUSPENSE);
         boolean suppressApexLift = directionActive && Boolean.FALSE.equals(dirProfile.climaxApexLift());
 
         for (int b = 1; b < totalBars; b++) {
@@ -208,7 +215,8 @@ public final class MotifSentenceEngine {
             boolean isFocalApexBar = directionActive && (b == focalApexBar) && !suppressApexLift;
 
             int[] signedRhythm = selectSignedRhythmForBar(
-                motifCell.durationsEighths, plan, archetype, rhythmProfile, role, isHalfCadence, isFinalBar, directionActive, rng
+                motifCell.durationsEighths, plan, archetype, rhythmProfile, role,
+                isHalfCadence, isFinalBar, directionActive, sceneDir, b, rng
             );
 
             double barDyn = computeBarDynFactor(b, sec, archetype, directionActive);
@@ -218,6 +226,9 @@ public final class MotifSentenceEngine {
             List<NoteEvent> events = new ArrayList<>(signedRhythm.length);
             int cumulativeEighths = 0;
             int consecutiveSamePitch = 0;
+            int prevStepDir = 0;
+            int sameDirScaleRun = 0;
+            int maxScaleRun = MoodCompositionProfile.resolve(config.mood).maxScaleRunSteps();
 
             for (int i = 0; i < signedRhythm.length; i++) {
                 int rawEighths = signedRhythm[i];
@@ -316,6 +327,27 @@ public final class MotifSentenceEngine {
                     }
                 }
 
+                // Break excessive consecutive unidirectional scale steps (mechanical scale runs) when enhanced intelligence is active
+                int adjDelta = pitch - previousPitch;
+                int adjDir = Integer.signum(adjDelta);
+                if (enhancedIntelligence && !isFinalBar && !isPenultimateSounding && !nextNeedsResolution
+                        && adjDir != 0 && Math.abs(adjDelta) <= 2) {
+                    sameDirScaleRun = (adjDir == prevStepDir) ? (sameDirScaleRun + 1) : 1;
+                    prevStepDir = adjDir;
+                    if (sameDirScaleRun > maxScaleRun) {
+                        int pivotTarget = previousPitch - adjDir * 3;
+                        pitch = (beatRole == BeatRole.DOWNBEAT_ANCHOR || beatRole == BeatRole.SECONDARY_ACCENT)
+                            ? chooseChordToneNearestExcluding(melodyPool, barChord, pivotTarget, barRegister, previousPitch)
+                            : nearestPoolPitch(melodyPool, pivotTarget);
+                        nextNeedsResolution = !barChord.containsPitchClass(pitch);
+                        sameDirScaleRun = 0;
+                        prevStepDir = Integer.signum(pitch - previousPitch);
+                    }
+                } else if (adjDir != 0) {
+                    prevStepDir = adjDir;
+                    sameDirScaleRun = 0;
+                }
+
                 consecutiveSamePitch = (pitch == previousPitch) ? (consecutiveSamePitch + 1) : 0;
 
                 int vel = computeMetricVelocity(
@@ -349,6 +381,7 @@ public final class MotifSentenceEngine {
             double ascWeight,
             double descWeight,
             boolean directionActive,
+            SceneTensionAnalyzer.SceneCompositionDirective sceneDir,
             Random rng) {
 
         int anchorIdx = poolIndexOf(melodyPool, tonicCenter);
@@ -360,7 +393,9 @@ public final class MotifSentenceEngine {
         }
 
         int shapeIdx = chooseShapeIndex(contour, rng);
-        int[] template = SHAPE_TEMPLATES[shapeIdx];
+        int[] template = (sceneDir != null && sceneDir.active())
+            ? TensionPrimitives.pickTensionMotifSteps(sceneDir.trajectory(), Math.max(seedRhythm.length, 6), rng)
+            : SHAPE_TEMPLATES[shapeIdx];
 
         int len = seedRhythm.length;
         int motifSize = Math.min(config.motifLength, len);
@@ -731,7 +766,29 @@ public final class MotifSentenceEngine {
             boolean isHalfCadence,
             boolean isFinalBar,
             boolean directionActive,
+            SceneTensionAnalyzer.SceneCompositionDirective sceneDir,
+            int barIndex,
             Random rng) {
+
+        if (sceneDir != null && sceneDir.active() && !isFinalBar) {
+            SceneTensionAnalyzer.SuspenseTrajectory traj = sceneDir.trajectory();
+            if (traj == SceneTensionAnalyzer.SuspenseTrajectory.ISOLATION) {
+                if (role == SectionRole.INTRO || barIndex % 3 == 2) {
+                    return rng.nextBoolean() ? new int[]{2, -6} : new int[]{-4, 2, -2};
+                }
+                if (role != SectionRole.CLIMAX) {
+                    return rng.nextBoolean() ? new int[]{4, -4} : new int[]{2, -2, 2, -2};
+                }
+            } else if (traj == SceneTensionAnalyzer.SuspenseTrajectory.SUPERNATURAL_DREAD) {
+                if (role == SectionRole.INTRO || (role == SectionRole.BUILDUP && barIndex % 2 == 1)) {
+                    return rng.nextBoolean() ? new int[]{4, -4} : new int[]{-2, 2, -4};
+                }
+            } else if (traj == SceneTensionAnalyzer.SuspenseTrajectory.PSYCHOLOGICAL_BUILD) {
+                if (barIndex % 4 == 3) {
+                    return rng.nextBoolean() ? new int[]{-2, 2, 1, 1, 2} : new int[]{2, -2, 2, -2};
+                }
+            }
+        }
 
         if (isFinalBar) {
             return FINAL_CADENCE_PATTERNS[rng.nextInt(FINAL_CADENCE_PATTERNS.length)].clone();
@@ -1238,7 +1295,7 @@ public final class MotifSentenceEngine {
         return clamp(vel, 36, 122);
     }
 
-    private static int chooseRegisterAnchor(ContourProfile contour, ArrangementArchetype archetype, Random rng) {
+    private static int chooseLegacyRegisterAnchor(ContourProfile contour, ArrangementArchetype archetype, Random rng) {
         int base = switch (contour) {
             case ASCENDING -> 59 + rng.nextInt(4);
             case DESCENDING -> 68 + rng.nextInt(4);
@@ -1249,6 +1306,22 @@ public final class MotifSentenceEngine {
             case AMBIENT_DRIFT -> base + 2;
             case DRIVING_OSTINATO -> clamp(base, 57, 66);
             default -> base;
+        };
+    }
+
+    private static int chooseRegisterAnchor(
+            ContourProfile contour, ArrangementArchetype archetype, int moodCenter, Random rng) {
+        int base = switch (contour) {
+            case ASCENDING -> moodCenter - 4 + rng.nextInt(4);
+            case DESCENDING -> moodCenter + 3 + rng.nextInt(4);
+            default -> (moodCenter - 2) + rng.nextInt(5);
+        };
+        int clampedBase = clamp(base, 56, 73);
+        return switch (archetype) {
+            case INTIMATE_SOLO_BUILD -> clampedBase - 2;
+            case AMBIENT_DRIFT -> clampedBase + 2;
+            case DRIVING_OSTINATO -> clamp(clampedBase, 57, 67);
+            default -> clampedBase;
         };
     }
 

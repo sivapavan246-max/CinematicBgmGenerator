@@ -1,13 +1,18 @@
 import { api, getToken, setToken } from './api.js';
-import { CinematicAudioEngine } from './audio.js';
+import {
+    CinematicAudioEngine,
+    CLASSIC_TRACK_META,
+    getActiveTrackMeta,
+    getTrackColor,
+    isSymphonicComposition,
+    normalizeTrackKey
+} from './audio.js';
 
-const TRACK_META = [
-    { id: 'piano', label: 'Piano', color: '#29AED2' },
-    { id: 'strings', label: 'Strings', color: '#60a5fa' },
-    { id: 'cello', label: 'Cello', color: '#fb923c' },
-    { id: 'pad', label: 'Pad', color: '#a78bfa' },
-    { id: 'bass', label: 'Bass', color: '#34d399' }
-];
+const TRACK_META = CLASSIC_TRACK_META.map(t => ({
+    id: t.id,
+    label: t.id === 'piano' ? 'Piano' : t.name,
+    color: t.color
+}));
 
 const VALID_NOTE_MAP = {
     'C': 0, 'B#': 0, 'C#': 1, 'DB': 1, 'D': 2, 'D#': 3, 'EB': 3,
@@ -140,6 +145,7 @@ const els = {
     inputAddCello: document.getElementById('input-add-cello'),
     inputAddPads: document.getElementById('input-add-pads'),
     inputAddBass: document.getElementById('input-add-bass'),
+    inputOrchestrationMode: document.getElementById('input-orchestration-mode'),
     formError: document.getElementById('form-error'),
     btnGenerate: document.getElementById('btn-generate'),
     generationProgress: document.getElementById('generation-progress'),
@@ -165,6 +171,7 @@ const els = {
 
     cueTitle: document.getElementById('cue-title'),
     cueMoodBadge: document.getElementById('cue-mood-badge'),
+    cueModeBadge: document.getElementById('cue-mode-badge'),
     cueScaleBadge: document.getElementById('cue-scale-badge'),
     cueVariationLabel: document.getElementById('cue-variation-label'),
     cueSelectedBadge: document.getElementById('cue-selected-badge'),
@@ -205,10 +212,19 @@ const els = {
     playbackStateBadge: document.getElementById('playback-state-badge'),
     playbackPosition: document.getElementById('playback-position'),
     playbackScrubber: document.getElementById('playback-scrubber'),
+    symphonicEngineBar: document.getElementById('symphonic-engine-bar'),
+    sf2EnginePill: document.getElementById('sf2-engine-pill'),
+    sf2StatusText: document.getElementById('sf2-status-text'),
+    sf2ProgressWrap: document.getElementById('sf2-progress-wrap'),
+    sf2ProgressPct: document.getElementById('sf2-progress-pct'),
+    sf2ProgressFill: document.getElementById('sf2-progress-fill'),
+    sf2ErrorBox: document.getElementById('sf2-error-box'),
     mixerGrid: document.getElementById('mixer-grid'),
 
     motifStrip: document.getElementById('motif-strip'),
     chordsStrip: document.getElementById('chords-strip'),
+    pianoRollTitle: document.getElementById('piano-roll-title'),
+    pianoRollLegend: document.getElementById('piano-roll-legend'),
     canvas: document.getElementById('piano-roll-canvas'),
     canvasTooltip: document.getElementById('piano-roll-tooltip'),
 
@@ -261,8 +277,50 @@ const els = {
 
 const audio = new CinematicAudioEngine({
     onStateChange: updateTransportButtons,
-    onTick: handlePlaybackTick
+    onTick: handlePlaybackTick,
+    onEngineStatus: handleAudioEngineStatus
 });
+
+function handleAudioEngineStatus(info) {
+    if (!els.symphonicEngineBar) return;
+    if (!info || info.status === 'classic') {
+        els.symphonicEngineBar.classList.add('hidden');
+        if (els.sf2ProgressWrap) els.sf2ProgressWrap.classList.add('hidden');
+        if (els.sf2ErrorBox) els.sf2ErrorBox.classList.add('hidden');
+        return;
+    }
+
+    els.symphonicEngineBar.classList.remove('hidden');
+    if (els.sf2EnginePill) {
+        els.sf2EnginePill.textContent = info.backend === 'SPESSASYNTH_SF2'
+            ? 'SpessaSynth SF2'
+            : (info.backend === 'TONE_JS_FALLBACK' ? 'Tone.js Fallback' : 'Tone.js');
+        els.sf2EnginePill.className = `state-pill ${
+            info.status === 'ready' ? 'playing' : (info.status === 'loading' ? 'paused' : '')
+        }`;
+    }
+    if (els.sf2StatusText) {
+        els.sf2StatusText.textContent = info.message || '';
+    }
+    if (els.sf2ProgressWrap) {
+        if (info.status === 'loading' && info.progress !== null && info.progress !== undefined) {
+            els.sf2ProgressWrap.classList.remove('hidden');
+            if (els.sf2ProgressPct) els.sf2ProgressPct.textContent = `${info.progress}%`;
+            if (els.sf2ProgressFill) els.sf2ProgressFill.style.width = `${info.progress}%`;
+        } else {
+            els.sf2ProgressWrap.classList.add('hidden');
+        }
+    }
+    if (els.sf2ErrorBox) {
+        if (info.status === 'fallback') {
+            els.sf2ErrorBox.textContent = info.message || 'SoundFont unavailable; falling back to Tone.js synth.';
+            els.sf2ErrorBox.classList.remove('hidden');
+        } else {
+            els.sf2ErrorBox.classList.add('hidden');
+            els.sf2ErrorBox.textContent = '';
+        }
+    }
+}
 
 function showToast(message, isError = false) {
     const div = document.createElement('div');
@@ -735,7 +793,7 @@ function renderComparisonPanel() {
 
         const tracksHtml = (item.tracks || []).map(tr => `
             <div class="track-chip-item ${tr.enabled ? '' : 'off'}">
-                <span class="mixer-title"><i class="dot dot-${tr.trackId}"></i>${escapeHtml(tr.displayName)}</span>
+                <span class="mixer-title"><i class="dot" style="background:${getTrackColor(tr.trackId)}"></i>${escapeHtml(tr.displayName)}</span>
                 <span class="muted">${escapeHtml(tr.roleSummary)}</span>
             </div>
         `).join('');
@@ -841,8 +899,9 @@ function closeRefineModal() {
 
 function collectMixerPayload() {
     const out = {};
-    for (const t of TRACK_META) {
-        const s = audio.trackSettings[t.id] || { muted: false, solo: false, volumeDb: -4 };
+    const tracks = getActiveTrackMeta(state.activeComp);
+    for (const t of tracks) {
+        const s = audio.trackSettings[t.id] || { muted: false, solo: false, volumeDb: t.defaultVolumeDb ?? -4 };
         out[t.id] = {
             muted: Boolean(s.muted),
             solo: Boolean(s.solo),
@@ -976,6 +1035,8 @@ function selectComposition(comp) {
 
     renderTheory(comp);
     populateBarFilter(comp.bars);
+    populateTrackFilter(comp);
+    renderPianoRollLegend(comp);
     renderMixer(comp);
     renderNotesTable(comp);
 
@@ -988,6 +1049,12 @@ function renderCueHeaderState() {
     if (!comp) return;
     els.cueTitle.textContent = comp.title;
     els.cueMoodBadge.textContent = comp.mood;
+    if (els.cueModeBadge) {
+        const symphonic = isSymphonicComposition(comp);
+        els.cueModeBadge.textContent = symphonic ? 'Symphonic Orchestra (SF2)' : 'Classic 5-Track';
+        els.cueModeBadge.classList.toggle('symphonic', symphonic);
+        els.cueModeBadge.classList.remove('hidden');
+    }
     if (els.cueScaleBadge) {
         const scaleText = comp.arrangement?.tonicNoteName
             ? `${comp.arrangement.tonicNoteName} ${comp.arrangement.scaleName || ''}`.trim()
@@ -1069,11 +1136,49 @@ function isTrackEnabledInComp(comp, trackId) {
     return false;
 }
 
+function populateTrackFilter(comp) {
+    if (!els.filterTrack) return;
+    const current = els.filterTrack.value;
+    const tracks = getActiveTrackMeta(comp);
+    els.filterTrack.innerHTML = '<option value="ALL">All Tracks</option>';
+    tracks.forEach(t => {
+        const opt = document.createElement('option');
+        opt.value = t.id;
+        opt.textContent = t.name;
+        els.filterTrack.appendChild(opt);
+    });
+    if (current !== 'ALL' && tracks.some(t => t.id === current)) {
+        els.filterTrack.value = current;
+    }
+}
+
+function renderPianoRollLegend(comp) {
+    const symphonic = isSymphonicComposition(comp);
+    const tracks = getActiveTrackMeta(comp);
+    if (els.pianoRollTitle) {
+        els.pianoRollTitle.textContent = symphonic
+            ? `Symphonic Piano Roll (${tracks.length} Instruments)`
+            : '5-Track Piano Roll';
+    }
+    if (els.pianoRollLegend) {
+        els.pianoRollLegend.innerHTML = tracks.map(t =>
+            `<span><i class="dot" style="background:${t.color}"></i>${escapeHtml(t.name)}</span>`
+        ).join('');
+    }
+}
+
 function renderMixer(comp) {
+    const symphonic = isSymphonicComposition(comp);
+    const tracks = getActiveTrackMeta(comp);
+    audio.ensureTrackSettingsForComposition(comp);
+    els.mixerGrid.classList.toggle('symphonic-mixer', symphonic || tracks.length > 5);
     els.mixerGrid.innerHTML = '';
-    TRACK_META.forEach(t => {
-        const enabled = isTrackEnabledInComp(comp, t.id);
-        const s = audio.trackSettings[t.id];
+    tracks.forEach(t => {
+        const enabled = symphonic ? Boolean(t.enabled) : isTrackEnabledInComp(comp, t.id);
+        const s = audio.trackSettings[t.id] || { muted: false, solo: false, volumeDb: t.defaultVolumeDb ?? -5 };
+        const presetLabel = t.percussion
+            ? `Bank 128:${String(t.program).padStart(3, '0')} Ch ${t.channel + 1}`
+            : (symphonic ? `Prog ${t.program} • Ch ${t.channel + 1}` : '');
 
         const card = document.createElement('div');
         card.className = `mixer-strip ${enabled ? '' : 'disabled'}`;
@@ -1081,9 +1186,10 @@ function renderMixer(comp) {
 
         card.innerHTML = `
             <div class="mixer-top">
-                <span class="mixer-title"><i class="dot dot-${t.id}"></i>${t.label}</span>
+                <span class="mixer-title"><i class="dot" style="background:${t.color}"></i>${escapeHtml(t.name)}</span>
                 <span class="mono-val">${enabled ? `${s.volumeDb} dB` : 'OFF'}</span>
             </div>
+            ${presetLabel ? `<div class="mixer-strip-meta mono-val">${escapeHtml(presetLabel)}</div>` : ''}
             <input type="range" min="-30" max="6" step="1" value="${s.volumeDb}" ${enabled ? '' : 'disabled'}>
             <div class="mixer-btns">
                 <button type="button" class="mix-btn btn-mute ${s.muted ? 'muted-active' : ''}" ${enabled ? '' : 'disabled'}>M</button>
@@ -1134,7 +1240,7 @@ function renderNotesTable(comp) {
 
         tr.innerHTML = `
             <td>${idx + 1}</td>
-            <td><span class="track-badge"><i class="dot dot-${n.track}"></i>${n.track}</span></td>
+            <td><span class="track-badge"><i class="dot" style="background:${getTrackColor(n.track)}"></i>${escapeHtml(n.track)}</span></td>
             <td>Bar ${n.bar}</td>
             <td>Beat ${(n.startBeat + 1).toFixed(2)} (${n.startSeconds.toFixed(2)}s)</td>
             <td><strong>${n.noteName}</strong></td>
@@ -1221,9 +1327,13 @@ function drawPianoRoll() {
     }
 
     // Draw notes (background layers first, piano lead on top)
-    const order = { pad: 1, bass: 2, cello: 3, strings: 4, piano: 5 };
+    const order = {
+        pad: 1, bass: 2, tuba: 3, slow_strings: 4, cello: 5, tremolo_strings: 6,
+        trombone: 7, strings: 8, viola: 9, horn: 10, muted_trumpet: 11,
+        brass_section: 12, violin: 13, trumpet: 14, pizzicato_strings: 15,
+        timpani: 16, percussion: 17, piano: 18
+    };
     const sorted = [...notes].sort((a, b) => (order[a.track] || 0) - (order[b.track] || 0));
-    const colorMap = Object.fromEntries(TRACK_META.map(t => [t.id, t.color]));
     const rects = [];
 
     for (const n of sorted) {
@@ -1234,8 +1344,8 @@ function drawPianoRoll() {
             state.currentTimeSec >= n.startSeconds &&
             state.currentTimeSec <= (n.startSeconds + n.durationSeconds);
 
-        ctx.globalAlpha = n.track === 'pad' ? 0.55 : (n.track === 'piano' ? 0.95 : 0.8);
-        ctx.fillStyle = colorMap[n.track] || '#29AED2';
+        ctx.globalAlpha = n.track === 'pad' ? 0.55 : (n.track === 'piano' || n.track === 'violin' ? 0.95 : 0.82);
+        ctx.fillStyle = getTrackColor(n.track);
         ctx.fillRect(x, y, w, noteH);
 
         if (isActive) {
@@ -1304,7 +1414,7 @@ function handlePlaybackTick(currentSec, totalSec, activeNotes) {
     els.playbackScrubber.value = String(ratio);
 
     // Highlight active mixer channels
-    const activeTracks = new Set(activeNotes.map(n => n.track));
+    const activeTracks = new Set(activeNotes.map(n => normalizeTrackKey(n.track)));
     els.mixerGrid.querySelectorAll('.mixer-strip').forEach(strip => {
         strip.classList.toggle('sounding', activeTracks.has(strip.dataset.track));
     });
@@ -1684,6 +1794,7 @@ function wireEvents() {
 
         const sceneText = els.inputScene ? els.inputScene.value.trim() : '';
         const applied = state.appliedDirectorPlan;
+        audio.stop();
         const payload = {
             title: els.inputTitle.value.trim() || null,
             notes: els.inputNotes.value.trim(),
@@ -1698,6 +1809,7 @@ function wireEvents() {
             addCello: els.inputAddCello.checked,
             addPads: els.inputAddPads.checked,
             addBass: els.inputAddBass.checked,
+            orchestrationMode: els.inputOrchestrationMode ? els.inputOrchestrationMode.value : 'CLASSIC_5',
             sceneDescription: sceneText || null,
             directorInterpretation: applied ? applied.interpretationTitle : null,
             emotionalArc: applied ? applied.emotionalArc : null,
@@ -1828,6 +1940,7 @@ function wireEvents() {
         els.refineForm.addEventListener('submit', async (e) => {
             e.preventDefault();
             if (!state.refineTargetComp) return;
+            audio.stop();
             showErrorBox(els.refineError, '');
             const parentComp = state.refineTargetComp;
             els.btnSubmitRefine.disabled = true;

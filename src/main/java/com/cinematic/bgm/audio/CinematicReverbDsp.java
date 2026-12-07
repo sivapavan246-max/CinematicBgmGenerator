@@ -39,6 +39,8 @@ public final class CinematicReverbDsp {
         Comb[] combsR = createCombs(rateScale, STEREO_SPREAD_44K, feedback, damp);
         Allpass[] allpassL = createAllpasses(rateScale, 0);
         Allpass[] allpassR = createAllpasses(rateScale, STEREO_SPREAD_44K);
+        DcBlocker dcL = new DcBlocker(sampleRate);
+        DcBlocker dcR = new DcBlocker(sampleRate);
 
         double masterLinearGain = Math.pow(10.0, cfg.masterGainDb() / 20.0);
         double width = cfg.stereoWidth();
@@ -63,8 +65,10 @@ public final class CinematicReverbDsp {
 
             double mid = 0.5 * (mixedL + mixedR);
             double side = 0.5 * (mixedL - mixedR) * width;
-            double outL = softLimit((mid + side) * masterLinearGain);
-            double outR = softLimit((mid - side) * masterLinearGain);
+            double busL = dcL.process((mid + side) * masterLinearGain);
+            double busR = dcR.process((mid - side) * masterLinearGain);
+            double outL = softLimit(busL);
+            double outR = softLimit(busR);
 
             dryLeft[i] = (float) outL;
             dryRight[i] = (float) outR;
@@ -100,6 +104,8 @@ public final class CinematicReverbDsp {
         Comb[] combsR = createCombs(rateScale, STEREO_SPREAD_44K, feedback, damp);
         Allpass[] allpassL = createAllpasses(rateScale, 0);
         Allpass[] allpassR = createAllpasses(rateScale, STEREO_SPREAD_44K);
+        DcBlocker dcL = new DcBlocker(sampleRate);
+        DcBlocker dcR = new DcBlocker(sampleRate);
 
         double masterLinearGain = Math.pow(10.0, cfg.masterGainDb() / 20.0);
         double width = cfg.stereoWidth();
@@ -122,13 +128,13 @@ public final class CinematicReverbDsp {
             double mixedL = dryLeft[i] + wetL * wetGain;
             double mixedR = dryRight[i] + wetR * wetGain;
 
-            // Mid/Side stereo width adjustment
+            // Mid/Side stereo width adjustment + subsonic DC-offset removal
             double mid = 0.5 * (mixedL + mixedR);
             double side = 0.5 * (mixedL - mixedR) * width;
-            double outL = (mid + side) * masterLinearGain;
-            double outR = (mid - side) * masterLinearGain;
+            double outL = dcL.process((mid + side) * masterLinearGain);
+            double outR = dcR.process((mid - side) * masterLinearGain);
 
-            // Transparent soft-knee peak limiter above 0.85 to preserve orchestral headroom
+            // Transparent soft-knee peak limiter above 0.78 to preserve orchestral headroom (ceiling 0.94)
             outL = softLimit(outL);
             outR = softLimit(outR);
 
@@ -145,12 +151,35 @@ public final class CinematicReverbDsp {
 
     private static double softLimit(double x) {
         double abs = Math.abs(x);
-        if (abs <= 0.85) {
+        if (abs <= 0.78) {
             return x;
         }
-        double excess = (abs - 0.85) / 0.14;
-        double limited = 0.85 + 0.14 * Math.tanh(excess);
-        return x >= 0 ? Math.min(0.99, limited) : -Math.min(0.99, limited);
+        double excess = (abs - 0.78) / 0.16;
+        double limited = 0.78 + 0.16 * Math.tanh(excess);
+        return x >= 0 ? Math.min(0.94, limited) : -Math.min(0.94, limited);
+    }
+
+    /**
+     * Subsonic 1st-order DC-blocking filter (~5.5 Hz high-pass at 44.1 kHz).
+     * Eliminates sustained-chord / reverb DC accumulation while keeping >98% energy at 30 Hz sub-bass.
+     */
+    private static final class DcBlocker {
+        private final double poleR;
+        private double prevIn = 0.0;
+        private double prevOut = 0.0;
+
+        DcBlocker(int sampleRate) {
+            double cutoffHz = 5.5;
+            double sr = Math.max(8000, sampleRate);
+            this.poleR = Math.max(0.985, Math.min(0.9996, 1.0 - (2.0 * Math.PI * cutoffHz) / sr));
+        }
+
+        double process(double in) {
+            double out = in - prevIn + poleR * prevOut;
+            prevIn = in;
+            prevOut = out;
+            return out;
+        }
     }
 
     private static Comb[] createCombs(double scale, int offset, float feedback, float damp) {

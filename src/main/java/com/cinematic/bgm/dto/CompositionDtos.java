@@ -76,14 +76,17 @@ public class CompositionDtos {
 
         List<SectionHintDto> sectionHints,
 
-        CompositionDirective directive
+        CompositionDirective directive,
+
+        @Size(max = 40, message = "Orchestration mode must be under 40 characters")
+        String orchestrationMode
     ) {
         public GenerateRequest(
                 String title, String notes, Integer bpm, String mood, Integer count, Integer bars,
                 boolean motifEnabled, Integer motifLength, Integer motifVariation,
                 boolean addStrings, boolean addCello, boolean addPads, boolean addBass) {
             this(title, notes, bpm, mood, count, bars, motifEnabled, motifLength, motifVariation,
-                addStrings, addCello, addPads, addBass, null, null, null, null, null, null, null);
+                addStrings, addCello, addPads, addBass, null, null, null, null, null, null, null, null);
         }
 
         public GenerateRequest(
@@ -94,7 +97,19 @@ public class CompositionDtos {
                 String dynamicsSummary, String archetype, List<SectionHintDto> sectionHints) {
             this(title, notes, bpm, mood, count, bars, motifEnabled, motifLength, motifVariation,
                 addStrings, addCello, addPads, addBass, sceneDescription, directorInterpretation,
-                emotionalArc, dynamicsSummary, archetype, sectionHints, null);
+                emotionalArc, dynamicsSummary, archetype, sectionHints, null, null);
+        }
+
+        public GenerateRequest(
+                String title, String notes, Integer bpm, String mood, Integer count, Integer bars,
+                boolean motifEnabled, Integer motifLength, Integer motifVariation,
+                boolean addStrings, boolean addCello, boolean addPads, boolean addBass,
+                String sceneDescription, String directorInterpretation, String emotionalArc,
+                String dynamicsSummary, String archetype, List<SectionHintDto> sectionHints,
+                CompositionDirective directive) {
+            this(title, notes, bpm, mood, count, bars, motifEnabled, motifLength, motifVariation,
+                addStrings, addCello, addPads, addBass, sceneDescription, directorInterpretation,
+                emotionalArc, dynamicsSummary, archetype, sectionHints, directive, null);
         }
     }
 

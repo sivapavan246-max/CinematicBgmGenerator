@@ -21,7 +21,7 @@ public class CinematicEngineCore {
     public static final int EIGHTH = PPQ / 2;
 
     public static final Set<String> SUPPORTED_MOODS = Set.of(
-        "EMOTIONAL", "ROMANTIC", "SAD", "DARK", "HOPEFUL", "EPIC"
+        "EMOTIONAL", "ROMANTIC", "SAD", "DARK", "THRILLER", "HORROR", "HOPEFUL", "EPIC"
     );
 
     // Every pattern sums to 8 eighth notes (one 4/4 bar).
@@ -320,6 +320,7 @@ public class CinematicEngineCore {
     public static class SectionArcInfo {
         public String sectionName;
         public String role;
+        public String narrativeStage;
         public int startBar;
         public int endBar;
         public int targetEnergy;
@@ -362,6 +363,10 @@ public class CinematicEngineCore {
         public String harmonicStrategy; // optional HarmonicStrategy or "AUTO"
         public Boolean climaxApexLift; // optional null (default), true (peak lift), false (restrained)
         public String endingStyle; // optional EndingStyle or "AUTO"
+        public String orchestrationMode = "CLASSIC_5"; // "CLASSIC_5" (default 5-track compat) or "SYMPHONIC_ORCHESTRA"
+        public Boolean addBrass; // optional null (mood auto in symphonic)
+        public Boolean addPercussion; // optional null (mood auto in symphonic)
+        public String sceneDescription; // optional scene text driving Phase 7.4 suspense/horror intelligence
 
         public EngineConfig() {}
 
@@ -385,6 +390,10 @@ public class CinematicEngineCore {
             c.harmonicStrategy = this.harmonicStrategy;
             c.climaxApexLift = this.climaxApexLift;
             c.endingStyle = this.endingStyle;
+            c.orchestrationMode = this.orchestrationMode;
+            c.addBrass = this.addBrass;
+            c.addPercussion = this.addPercussion;
+            c.sceneDescription = this.sceneDescription;
             if (this.sectionHints != null) {
                 c.sectionHints = new ArrayList<>(this.sectionHints.size());
                 for (SectionHint h : this.sectionHints) {
@@ -431,11 +440,14 @@ public class CinematicEngineCore {
         public long orchestrationSeed = 0L;
         public MotifSentenceEngine.MotifCell motifCell;
         public List<MotifSentenceEngine.BarPlan> phrasePlan = new ArrayList<>();
+        public List<DiatonicChord> tensionBarChords;
+        public SceneTensionAnalyzer.SceneCompositionDirective sceneDirective;
     }
 
     public static class TrackNoteInfo {
-        public String track;       // piano, strings, cello, pad, bass
+        public String track;       // piano, strings, cello, pad, bass, or extended Phase 7 orchestral track IDs
         public int channel;
+        public int bank = 0;       // 0 = GM melodic bank, 128 = SF2 percussion bank (Channel 9)
         public int program;
         public int bar;            // 1-based bar number
         public int pitch;          // -1 for rest (piano only)
@@ -483,6 +495,10 @@ public class CinematicEngineCore {
         public String variationSummary;
         public String rhythmProfile;
         public String contourProfile;
+        public String orchestrationMode;
+        public String suspenseTrajectory;
+        public String sceneDirectiveSummary;
+        public List<SceneTensionAnalyzer.TensionEvent> tensionEvents;
         public List<SectionArcInfo> sections;
         public List<ExpressionEvent> expressionEvents;
     }
@@ -499,6 +515,7 @@ public class CinematicEngineCore {
 
     private final EngineConfig config;
     private final CreativeDirectionProfile directionProfile;
+    private final SceneTensionAnalyzer.SceneCompositionDirective sceneDirective;
     private final long baseSeed;
     private final Random rng;
     private long composeSequence = 0L;
@@ -524,6 +541,7 @@ public class CinematicEngineCore {
         this.config = sourceConfig.copy();
         validateConfig();
         this.directionProfile = CreativeDirectionProfile.resolve(this.config);
+        this.sceneDirective = SceneTensionAnalyzer.analyze(this.config);
         initializePitchPool();
     }
 
@@ -552,7 +570,7 @@ public class CinematicEngineCore {
         config.mood = config.mood.trim().toUpperCase(Locale.ROOT);
         if (!SUPPORTED_MOODS.contains(config.mood)) {
             throw new IllegalArgumentException("Unsupported mood: " + config.mood
-                    + ". Allowed: EMOTIONAL, ROMANTIC, SAD, DARK, HOPEFUL, EPIC.");
+                    + ". Allowed: EMOTIONAL, ROMANTIC, SAD, DARK, THRILLER, HORROR, HOPEFUL, EPIC.");
         }
         if (config.melodiesToGenerate < 1 || config.melodiesToGenerate > 100) {
             throw new IllegalArgumentException("Composition count must be between 1 and 100.");
@@ -1033,6 +1051,7 @@ public class CinematicEngineCore {
 
     public Composition compose() {
         Composition c = new Composition();
+        c.sceneDirective = this.sceneDirective;
         assignMusicalProfile(c);
         c.sections = buildSectionsForComposition(config.bars);
         buildHarmonicPlan(c);
@@ -1045,12 +1064,13 @@ public class CinematicEngineCore {
         for (int b = 0; b < config.bars; b++) {
             barChords.add(chordInfoForBar(c, b));
         }
+        int[] effectivePool = buildEffectiveMelodyPool(barChords);
 
         MotifSentenceEngine.MelodyOutput melody = MotifSentenceEngine.composeMelodyBars(
             config,
             barChords,
             c.sections,
-            melodyPool,
+            effectivePool,
             tonic,
             pitchClasses.length,
             archetype,
@@ -1069,26 +1089,81 @@ public class CinematicEngineCore {
         return c;
     }
 
+    private int[] buildEffectiveMelodyPool(List<DiatonicChord> barChords) {
+        if (sceneDirective == null || !sceneDirective.active() || !sceneDirective.allowChromaticInflections()) {
+            return melodyPool;
+        }
+        LinkedHashSet<Integer> pcs = new LinkedHashSet<>();
+        for (int p : melodyPool) {
+            pcs.add(mod12(p));
+        }
+        for (DiatonicChord ch : barChords) {
+            for (int pc : ch.toExtendedArray()) {
+                pcs.add(mod12(pc));
+            }
+        }
+        ArrayList<Integer> expanded = new ArrayList<>();
+        for (int midi = 48; midi <= 84; midi++) {
+            if (pcs.contains(midi % 12)) {
+                expanded.add(midi);
+            }
+        }
+        return expanded.stream().mapToInt(Integer::intValue).toArray();
+    }
+
+    private List<int[]> effectiveProgressionsForComposition() {
+        if (!directionProfile.active() && !isSymphonicMode()) {
+            return scaleProgressions;
+        }
+        List<int[]> extended = new ArrayList<>(scaleProgressions);
+        if (pitchClasses.length == 7) {
+            switch (scaleType) {
+                case MAJOR -> Collections.addAll(extended,
+                    new int[]{0, 4, 5, 3, 1, 3, 0, 4},
+                    new int[]{0, 2, 5, 3, 1, 4, 5, 4}
+                );
+                case NATURAL_MINOR -> Collections.addAll(extended,
+                    new int[]{0, 5, 2, 6, 3, 5, 1, 4},
+                    new int[]{0, 6, 5, 3, 0, 2, 6, 4}
+                );
+                case DORIAN -> extended.add(new int[]{0, 3, 6, 2, 0, 1, 3, 4});
+                case PHRYGIAN -> extended.add(new int[]{0, 1, 5, 3, 0, 2, 1, 6});
+                case LYDIAN -> extended.add(new int[]{0, 1, 6, 4, 0, 5, 1, 4});
+                case HARMONIC_MINOR -> extended.add(new int[]{0, 5, 3, 4, 0, 2, 1, 4});
+                case MIXOLYDIAN -> extended.add(new int[]{0, 6, 3, 0, 2, 5, 6, 3});
+                default -> {}
+            }
+        }
+        return extended;
+    }
+
     private void buildHarmonicPlan(Composition c) {
-        int[] template = scaleProgressions.get(Math.floorMod(c.progressionIndex, scaleProgressions.size()));
-        HarmonicStrategy hStrat = directionProfile.harmonicStrategy();
-        EndingStyle endStyle = directionProfile.endingStyle();
-        boolean sectionAwareActive = directionProfile.active();
+        boolean tensionActive = sceneDirective != null && sceneDirective.active();
+        boolean enhancedIntelligence = directionProfile.active() || isSymphonicMode() || tensionActive;
+        List<int[]> progPool = effectiveProgressionsForComposition();
+        int[] template = progPool.get(Math.floorMod(c.progressionIndex, progPool.size()));
+        HarmonicStrategy hStrat = directionProfile.active()
+            ? directionProfile.harmonicStrategy()
+            : (tensionActive ? sceneDirective.harmonicStrategy() : directionProfile.harmonicStrategy());
+        EndingStyle endStyle = directionProfile.active()
+            ? directionProfile.endingStyle()
+            : (tensionActive ? sceneDirective.endingStyle() : directionProfile.endingStyle());
+        boolean sectionAwareActive = directionProfile.active() || tensionActive;
 
         int[] buildupTemplate = template;
         int[] climaxTemplate = template;
-        if (sectionAwareActive && scaleProgressions.size() >= 2) {
-            int offset1 = 1 + Math.floorMod(c.progressionIndex + (int) composeSequence, Math.max(1, scaleProgressions.size() - 1));
-            buildupTemplate = scaleProgressions.get(Math.floorMod(c.progressionIndex + offset1, scaleProgressions.size()));
-            climaxTemplate = scaleProgressions.size() >= 3
-                ? scaleProgressions.get(Math.floorMod(c.progressionIndex + offset1 + 1, scaleProgressions.size()))
+        if ((sectionAwareActive || enhancedIntelligence) && progPool.size() >= 2) {
+            int offset1 = 1 + Math.floorMod(c.progressionIndex + (int) composeSequence, Math.max(1, progPool.size() - 1));
+            buildupTemplate = progPool.get(Math.floorMod(c.progressionIndex + offset1, progPool.size()));
+            climaxTemplate = progPool.size() >= 3
+                ? progPool.get(Math.floorMod(c.progressionIndex + offset1 + 1, progPool.size()))
                 : buildupTemplate;
         }
 
         List<Integer> degrees = new ArrayList<>(config.bars);
         for (int b = 0; b < config.bars; b++) {
             int deg;
-            if (!sectionAwareActive) {
+            if (!sectionAwareActive && !isSymphonicMode()) {
                 deg = template[Math.floorMod(b, template.length)];
                 // Occasional tasteful harmonic variation on phrase 2+ while staying diatonic (exact Phase 5)
                 if (b >= 4 && b < config.bars - 2 && (b % 4 == 2) && rng.nextDouble() < 0.35) {
@@ -1135,7 +1210,7 @@ public class CinematicEngineCore {
             }
         }
 
-        if (!directionProfile.active()) {
+        if (!directionProfile.active() && (sceneDirective == null || !sceneDirective.active())) {
             // Exact Phase 5 authentic/modal cadence -> tonic resolution
             if (config.bars >= 4) {
                 degrees.set(config.bars - 2, pickCadentialDegree(false));
@@ -1165,6 +1240,11 @@ public class CinematicEngineCore {
 
             c.barChordDegrees = degrees;
             c.barChordQualities = buildSectionAwareChordQualities(c, degrees, hStrat, endStyle);
+            if (sceneDirective != null && sceneDirective.active() && sceneDirective.allowChromaticInflections()) {
+                c.tensionBarChords = TensionPrimitives.buildTensionBarChords(
+                    c, tonic, scaleChords, sceneDirective, rng
+                );
+            }
         }
     }
 
@@ -1442,6 +1522,8 @@ public class CinematicEngineCore {
     private void assignMusicalProfile(Composition c) {
         ArrangementArchetype chosenArchetype = chooseArchetype();
         c.archetype = chosenArchetype.name();
+        boolean enhancedIntelligence = directionProfile.active() || isSymphonicMode();
+        MoodCompositionProfile.MoodSpec moodSpec = MoodCompositionProfile.resolve(config.mood);
 
         RhythmProfile[] rhythmChoices = switch (chosenArchetype) {
             case INTIMATE_SOLO_BUILD -> new RhythmProfile[]{RhythmProfile.LYRICAL, RhythmProfile.SPACIOUS};
@@ -1451,7 +1533,17 @@ public class CinematicEngineCore {
             case CALL_AND_RESPONSE -> new RhythmProfile[]{RhythmProfile.FLOWING, RhythmProfile.SYNCOPATED, RhythmProfile.LYRICAL};
         };
         RhythmProfile chosenRhythm = parseNullableEnum(config.rhythmProfileHint, RhythmProfile.class);
-        c.rhythmProfile = (chosenRhythm != null ? chosenRhythm : rhythmChoices[rng.nextInt(rhythmChoices.length)]).name();
+        if (chosenRhythm == null) {
+            if (enhancedIntelligence) {
+                List<RhythmProfile> moodR = moodSpec.rhythmChoices();
+                chosenRhythm = (!moodR.isEmpty() && rng.nextDouble() < 0.65)
+                    ? moodR.get(rng.nextInt(moodR.size()))
+                    : rhythmChoices[rng.nextInt(rhythmChoices.length)];
+            } else {
+                chosenRhythm = rhythmChoices[rng.nextInt(rhythmChoices.length)];
+            }
+        }
+        c.rhythmProfile = chosenRhythm.name();
 
         ContourProfile[] contourChoices = switch (chosenArchetype) {
             case INTIMATE_SOLO_BUILD, SYMPHONIC_SWELL -> new ContourProfile[]{ContourProfile.ARCH, ContourProfile.CLIMAX_LATE, ContourProfile.ASCENDING};
@@ -1460,9 +1552,21 @@ public class CinematicEngineCore {
             case CALL_AND_RESPONSE -> new ContourProfile[]{ContourProfile.ARCH, ContourProfile.WAVE, ContourProfile.CLIMAX_LATE};
         };
         ContourProfile chosenContour = parseNullableEnum(config.contourProfileHint, ContourProfile.class);
-        c.contourProfile = (chosenContour != null ? chosenContour : contourChoices[rng.nextInt(contourChoices.length)]).name();
+        if (chosenContour == null) {
+            if (enhancedIntelligence) {
+                List<ContourProfile> moodC = moodSpec.contourChoices();
+                chosenContour = (!moodC.isEmpty() && rng.nextDouble() < 0.65)
+                    ? moodC.get(rng.nextInt(moodC.size()))
+                    : contourChoices[rng.nextInt(contourChoices.length)];
+            } else {
+                chosenContour = contourChoices[rng.nextInt(contourChoices.length)];
+            }
+        }
+        c.contourProfile = chosenContour.name();
 
-        c.progressionIndex = rng.nextInt(Math.max(1, scaleProgressions.size()));
+        c.progressionIndex = enhancedIntelligence
+            ? MoodCompositionProfile.pickWeightedProgressionIndex(config.mood, effectiveProgressionsForComposition(), composeSequence, rng)
+            : rng.nextInt(Math.max(1, scaleProgressions.size()));
 
         // Orchestration randomness uses a deterministic derived seed isolated from the melody RNG stream.
         c.orchestrationSeed = OrchestrationIntelligenceEngine.deriveOrchestrationSeed(
@@ -1479,6 +1583,12 @@ public class CinematicEngineCore {
         c.bassMode = orchModes.bassMode().name();
 
         List<String> summaryParts = new ArrayList<>();
+        if (isSymphonicMode()) {
+            summaryParts.add("Hollywood Orchestra");
+        }
+        if (sceneDirective != null && sceneDirective.active()) {
+            summaryParts.add(sceneDirective.trajectory().name());
+        }
         summaryParts.add(chosenArchetype.displayName());
         summaryParts.add(pcToName(tonic) + " " + scaleType.displayName());
         summaryParts.add("Rhythm: " + formatEnumLabel(c.rhythmProfile));
@@ -1517,6 +1627,16 @@ public class CinematicEngineCore {
                 ArrangementArchetype.INTIMATE_SOLO_BUILD,
                 ArrangementArchetype.SYMPHONIC_SWELL
             };
+            case "THRILLER" -> new ArrangementArchetype[]{
+                ArrangementArchetype.DRIVING_OSTINATO,
+                ArrangementArchetype.CALL_AND_RESPONSE,
+                ArrangementArchetype.AMBIENT_DRIFT,
+                ArrangementArchetype.INTIMATE_SOLO_BUILD
+            };
+            case "HORROR" -> new ArrangementArchetype[]{
+                ArrangementArchetype.AMBIENT_DRIFT,
+                ArrangementArchetype.INTIMATE_SOLO_BUILD
+            };
             case "EPIC" -> new ArrangementArchetype[]{
                 ArrangementArchetype.SYMPHONIC_SWELL,
                 ArrangementArchetype.DRIVING_OSTINATO,
@@ -1553,35 +1673,222 @@ public class CinematicEngineCore {
             }
         }
 
+        MoodCompositionProfile.MoodSpec spec = MoodCompositionProfile.resolve(config.mood);
+        if (isSymphonicMode()) {
+            return buildSymphonicSections(bars, spec);
+        }
+
         if (bars == 4) {
             return List.of(
-                makeSection("Intro", SectionRole.INTRO, 1, 1, 35, "pp -> mp"),
-                makeSection("Buildup", SectionRole.BUILDUP, 2, 2, 65, "mp -> mf"),
-                makeSection("Climax", SectionRole.CLIMAX, 3, 3, 92, "f -> ff"),
-                makeSection("Resolution", SectionRole.RESOLUTION, 4, 4, 35, "mp -> pp")
+                makeSection("Intro", SectionRole.INTRO, MoodCompositionProfile.NarrativeStage.INTRODUCTION, 1, 1, 35, "pp -> mp"),
+                makeSection("Buildup", SectionRole.BUILDUP, MoodCompositionProfile.NarrativeStage.THEME_PRESENTATION, 2, 2, 65, "mp -> mf"),
+                makeSection("Climax", SectionRole.CLIMAX, MoodCompositionProfile.NarrativeStage.CLIMAX, 3, 3, 92, "f -> ff"),
+                makeSection("Resolution", SectionRole.RESOLUTION, MoodCompositionProfile.NarrativeStage.RESOLUTION_ENDING, 4, 4, 35, "mp -> pp")
             );
         }
 
-        int introEnd = Math.max(1, bars / 4);
-        int buildupEnd = Math.max(introEnd + 1, (bars * 5) / 8);
-        int climaxEnd = Math.max(buildupEnd + 1, bars - Math.max(1, bars / 4));
-        if (climaxEnd >= bars) climaxEnd = bars - 1;
-        if (buildupEnd >= climaxEnd) buildupEnd = Math.max(introEnd + 1, climaxEnd - 1);
+        if (!directionProfile.active()) {
+            int introEnd = Math.max(1, bars / 4);
+            int buildupEnd = Math.max(introEnd + 1, (bars * 5) / 8);
+            int climaxEnd = Math.max(buildupEnd + 1, bars - Math.max(1, bars / 4));
+            if (climaxEnd >= bars) climaxEnd = bars - 1;
+            if (buildupEnd >= climaxEnd) buildupEnd = Math.max(introEnd + 1, climaxEnd - 1);
+
+            boolean intense = "EPIC".equals(config.mood) || "DARK".equals(config.mood);
+            return List.of(
+                makeSection("Intro", SectionRole.INTRO, MoodCompositionProfile.NarrativeStage.INTRODUCTION,
+                    1, introEnd, intense ? 42 : 32, "pp -> mp"),
+                makeSection("Buildup", SectionRole.BUILDUP, MoodCompositionProfile.NarrativeStage.EMOTIONAL_BUILD,
+                    introEnd + 1, buildupEnd, intense ? 72 : 64, "mp -> mf"),
+                makeSection("Climax", SectionRole.CLIMAX, MoodCompositionProfile.NarrativeStage.CLIMAX,
+                    buildupEnd + 1, climaxEnd, intense ? 96 : 88, intense ? "ff" : "f"),
+                makeSection("Resolution", SectionRole.RESOLUTION, MoodCompositionProfile.NarrativeStage.RESOLUTION_ENDING,
+                    climaxEnd + 1, bars, 34, "p -> pp")
+            );
+        }
+
+        int introEnd = Math.max(1, (int) Math.round(bars * spec.introShare()));
+        introEnd = Math.min(introEnd, bars - 3);
+        int resStart = Math.max(introEnd + 3, bars - Math.max(1, bars / 4) + 1);
+        int climaxEnd = Math.min(bars - 1, resStart - 1);
+        int climaxLen = "EPIC".equals(spec.moodKey()) ? Math.max(2, bars / 4) : Math.max(1, bars / 5);
+        int climaxStart = Math.max(introEnd + 2, climaxEnd - climaxLen + 1);
+        int buildupEnd = climaxStart - 1;
 
         boolean intense = "EPIC".equals(config.mood) || "DARK".equals(config.mood);
+        int climaxTarget = (int) Math.round(spec.climaxEnergy());
         return List.of(
-            makeSection("Intro", SectionRole.INTRO, 1, introEnd, intense ? 42 : 32, "pp -> mp"),
-            makeSection("Buildup", SectionRole.BUILDUP, introEnd + 1, buildupEnd, intense ? 72 : 64, "mp -> mf"),
-            makeSection("Climax", SectionRole.CLIMAX, buildupEnd + 1, climaxEnd, intense ? 96 : 88, intense ? "ff" : "f"),
-            makeSection("Resolution", SectionRole.RESOLUTION, climaxEnd + 1, bars, 34, "p -> pp")
+            makeSection("Intro", SectionRole.INTRO, MoodCompositionProfile.NarrativeStage.INTRODUCTION,
+                1, introEnd, intense ? 42 : 32, "pp -> mp"),
+            makeSection("Buildup", SectionRole.BUILDUP, MoodCompositionProfile.NarrativeStage.EMOTIONAL_BUILD,
+                introEnd + 1, buildupEnd, intense ? 72 : 64, "mp -> mf"),
+            makeSection("Climax", SectionRole.CLIMAX, MoodCompositionProfile.NarrativeStage.CLIMAX,
+                climaxStart, climaxEnd, climaxTarget, climaxTarget >= 92 ? "ff" : "f"),
+            makeSection("Resolution", SectionRole.RESOLUTION, MoodCompositionProfile.NarrativeStage.RESOLUTION_ENDING,
+                climaxEnd + 1, bars, "SAD".equals(spec.moodKey()) ? 28 : 34, "p -> pp")
         );
     }
 
+    private List<SectionArcInfo> buildSymphonicSections(int bars, MoodCompositionProfile.MoodSpec spec) {
+        if (bars >= 8 && sceneDirective != null && sceneDirective.active()) {
+            return buildSuspenseSections(bars, sceneDirective);
+        }
+        int climaxTarget = (int) Math.round(spec.climaxEnergy());
+        boolean intense = "EPIC".equals(spec.moodKey()) || "DARK".equals(spec.moodKey());
+        String climaxDyn = climaxTarget >= 94 ? "ff" : (climaxTarget <= 82 ? "mf -> f" : "f");
+        int resVel = "SAD".equals(spec.moodKey()) || "ROMANTIC".equals(spec.moodKey()) ? 30 : 35;
+
+        if (bars == 4) {
+            return List.of(
+                makeSection("Introduction", SectionRole.INTRO, MoodCompositionProfile.NarrativeStage.INTRODUCTION, 1, 1, 34, "pp"),
+                makeSection("Theme Presentation", SectionRole.BUILDUP, MoodCompositionProfile.NarrativeStage.THEME_PRESENTATION, 2, 2, 64, "mp -> mf"),
+                makeSection("Climax", SectionRole.CLIMAX, MoodCompositionProfile.NarrativeStage.CLIMAX, 3, 3, climaxTarget, climaxDyn),
+                makeSection("Resolution & Ending", SectionRole.RESOLUTION, MoodCompositionProfile.NarrativeStage.RESOLUTION_ENDING, 4, 4, resVel, "p -> pp")
+            );
+        }
+
+        if (bars <= 10) {
+            int introEnd = Math.max(1, (int) Math.round(bars * spec.introShare()));
+            introEnd = Math.min(introEnd, bars - 4);
+            int resStart = Math.max(introEnd + 4, bars - Math.max(1, bars / 5) + 1);
+            int climaxEnd = resStart - 1;
+            int climaxLen = Math.max(1, (bars >= 8 && "EPIC".equals(spec.moodKey())) ? 2 : 1);
+            int climaxStart = Math.max(introEnd + 3, climaxEnd - climaxLen + 1);
+            int spanDev = climaxStart - 1 - introEnd;
+            int themeEnd = introEnd + Math.max(1, spanDev / 2);
+            return List.of(
+                makeSection("Introduction", SectionRole.INTRO, MoodCompositionProfile.NarrativeStage.INTRODUCTION,
+                    1, introEnd, intense ? 40 : 32, "pp -> mp"),
+                makeSection("Theme Presentation", SectionRole.BUILDUP, MoodCompositionProfile.NarrativeStage.THEME_PRESENTATION,
+                    introEnd + 1, themeEnd, 58, "mp"),
+                makeSection("Theme Development", SectionRole.BUILDUP, MoodCompositionProfile.NarrativeStage.THEME_DEVELOPMENT,
+                    themeEnd + 1, climaxStart - 1, intense ? 76 : 68, "mf -> f"),
+                makeSection("Climax", SectionRole.CLIMAX, MoodCompositionProfile.NarrativeStage.CLIMAX,
+                    climaxStart, climaxEnd, climaxTarget, climaxDyn),
+                makeSection("Resolution & Ending", SectionRole.RESOLUTION, MoodCompositionProfile.NarrativeStage.RESOLUTION_ENDING,
+                    climaxEnd + 1, bars, resVel, "p -> pp")
+            );
+        }
+
+        // Full 6-section narrative architecture for 11..32 bars
+        int introEnd = Math.max(2, (int) Math.round(bars * spec.introShare()));
+        introEnd = Math.min(introEnd, bars - 5);
+        int resBars = Math.max(2, bars / 6);
+        int climaxEnd = bars - resBars;
+        int climaxBars = "EPIC".equals(spec.moodKey()) ? Math.max(2, bars / 4) : Math.max(2, bars / 5);
+        int climaxStart = Math.max(introEnd + 4, climaxEnd - climaxBars + 1);
+        int middleSpan = climaxStart - 1 - introEnd;
+        int themeLen = Math.max(1, middleSpan / 3);
+        int devLen = Math.max(1, (middleSpan - themeLen) / 2);
+        int themeEnd = introEnd + themeLen;
+        int devEnd = themeEnd + devLen;
+
+        return List.of(
+            makeSection("Introduction", SectionRole.INTRO, MoodCompositionProfile.NarrativeStage.INTRODUCTION,
+                1, introEnd, intense ? 38 : 30, "pp -> mp"),
+            makeSection("Theme Presentation", SectionRole.BUILDUP, MoodCompositionProfile.NarrativeStage.THEME_PRESENTATION,
+                introEnd + 1, themeEnd, 56, "mp"),
+            makeSection("Theme Development", SectionRole.BUILDUP, MoodCompositionProfile.NarrativeStage.THEME_DEVELOPMENT,
+                themeEnd + 1, devEnd, 68, "mf"),
+            makeSection("Emotional Build", SectionRole.BUILDUP, MoodCompositionProfile.NarrativeStage.EMOTIONAL_BUILD,
+                devEnd + 1, climaxStart - 1, intense ? 82 : 76, "mf -> f"),
+            makeSection("Climax", SectionRole.CLIMAX, MoodCompositionProfile.NarrativeStage.CLIMAX,
+                climaxStart, climaxEnd, climaxTarget, climaxDyn),
+            makeSection("Resolution & Ending", SectionRole.RESOLUTION, MoodCompositionProfile.NarrativeStage.RESOLUTION_ENDING,
+                climaxEnd + 1, bars, resVel, "mp -> pp")
+        );
+    }
+
+    private List<SectionArcInfo> buildSuspenseSections(
+            int bars, SceneTensionAnalyzer.SceneCompositionDirective dir) {
+        int introEnd = Math.max(2, bars / 4);
+        int resBars = Math.max(2, bars / 6);
+        int climaxEnd = bars - resBars;
+        int climaxBars = 2;
+        int climaxStart = Math.max(introEnd + 4, climaxEnd - climaxBars + 1);
+        int mid = climaxStart - 1 - introEnd;
+        int s1 = introEnd + Math.max(1, mid / 3);
+        int s2 = s1 + Math.max(1, (mid - (s1 - introEnd)) / 2);
+
+        return switch (dir.trajectory()) {
+            case PSYCHOLOGICAL_BUILD -> List.of(
+                makeSection("Stealth Opening", SectionRole.INTRO, MoodCompositionProfile.NarrativeStage.INTRODUCTION,
+                    1, introEnd, 26, "pp"),
+                makeSection("Suspicious Ostinato", SectionRole.BUILDUP, MoodCompositionProfile.NarrativeStage.THEME_PRESENTATION,
+                    introEnd + 1, s1, 46, "p -> mp"),
+                makeSection("Sudden Withdrawal", SectionRole.BUILDUP, MoodCompositionProfile.NarrativeStage.THEME_DEVELOPMENT,
+                    s1 + 1, s2, 34, "pp"),
+                makeSection("Creeping Escalation", SectionRole.BUILDUP, MoodCompositionProfile.NarrativeStage.EMOTIONAL_BUILD,
+                    s2 + 1, climaxStart - 1, 74, "mf -> f"),
+                makeSection("Reveal & Stinger", SectionRole.CLIMAX, MoodCompositionProfile.NarrativeStage.CLIMAX,
+                    climaxStart, climaxEnd, 88, "ff"),
+                makeSection("Unresolved Tension", SectionRole.RESOLUTION, MoodCompositionProfile.NarrativeStage.RESOLUTION_ENDING,
+                    climaxEnd + 1, bars, 32, "pp")
+            );
+            case SUPERNATURAL_DREAD -> List.of(
+                makeSection("Low Drone Void", SectionRole.INTRO, MoodCompositionProfile.NarrativeStage.INTRODUCTION,
+                    1, introEnd, 24, "pp"),
+                makeSection("Uncanny Stirrings", SectionRole.BUILDUP, MoodCompositionProfile.NarrativeStage.THEME_PRESENTATION,
+                    introEnd + 1, s1, 40, "p"),
+                makeSection("Dissonant Swell", SectionRole.BUILDUP, MoodCompositionProfile.NarrativeStage.THEME_DEVELOPMENT,
+                    s1 + 1, s2, 62, "mf"),
+                makeSection("Unnatural Stillness", SectionRole.BUILDUP, MoodCompositionProfile.NarrativeStage.EMOTIONAL_BUILD,
+                    s2 + 1, climaxStart - 1, 36, "pp"),
+                makeSection("Apparition Stinger", SectionRole.CLIMAX, MoodCompositionProfile.NarrativeStage.CLIMAX,
+                    climaxStart, climaxEnd, 82, "sfz"),
+                makeSection("Fading Dread", SectionRole.RESOLUTION, MoodCompositionProfile.NarrativeStage.RESOLUTION_ENDING,
+                    climaxEnd + 1, bars, 22, "ppp")
+            );
+            case COUNTDOWN_SUSPENSE -> List.of(
+                makeSection("Ticking Pulse", SectionRole.INTRO, MoodCompositionProfile.NarrativeStage.INTRODUCTION,
+                    1, introEnd, 46, "mp"),
+                makeSection("Pressure Rise", SectionRole.BUILDUP, MoodCompositionProfile.NarrativeStage.THEME_PRESENTATION,
+                    introEnd + 1, s1, 64, "mf"),
+                makeSection("Accelerating Stakes", SectionRole.BUILDUP, MoodCompositionProfile.NarrativeStage.THEME_DEVELOPMENT,
+                    s1 + 1, s2, 78, "f"),
+                makeSection("Critical Hold", SectionRole.BUILDUP, MoodCompositionProfile.NarrativeStage.EMOTIONAL_BUILD,
+                    s2 + 1, climaxStart - 1, 86, "f -> sub.p"),
+                makeSection("Zero-Second Impact", SectionRole.CLIMAX, MoodCompositionProfile.NarrativeStage.CLIMAX,
+                    climaxStart, climaxEnd, 96, "ff"),
+                makeSection("Unresolved Aftershock", SectionRole.RESOLUTION, MoodCompositionProfile.NarrativeStage.RESOLUTION_ENDING,
+                    climaxEnd + 1, bars, 38, "p")
+            );
+            case ISOLATION, NONE -> List.of(
+                makeSection("Midnight Isolation", SectionRole.INTRO, MoodCompositionProfile.NarrativeStage.INTRODUCTION,
+                    1, introEnd, 22, "pp"),
+                makeSection("Distant Echoes", SectionRole.BUILDUP, MoodCompositionProfile.NarrativeStage.THEME_PRESENTATION,
+                    introEnd + 1, s1, 36, "p"),
+                makeSection("Empty Void", SectionRole.BUILDUP, MoodCompositionProfile.NarrativeStage.THEME_DEVELOPMENT,
+                    s1 + 1, s2, 28, "ppp"),
+                makeSection("Shadow Closer", SectionRole.BUILDUP, MoodCompositionProfile.NarrativeStage.EMOTIONAL_BUILD,
+                    s2 + 1, climaxStart - 1, 50, "mp"),
+                makeSection("Vanishing Silhouette", SectionRole.CLIMAX, MoodCompositionProfile.NarrativeStage.CLIMAX,
+                    climaxStart, climaxEnd, 68, "mf"),
+                makeSection("Chilling Stillness", SectionRole.RESOLUTION, MoodCompositionProfile.NarrativeStage.RESOLUTION_ENDING,
+                    climaxEnd + 1, bars, 20, "ppp")
+            );
+        };
+    }
+
+    private boolean isSymphonicMode() {
+        if (config.orchestrationMode == null || config.orchestrationMode.isBlank()) {
+            return false;
+        }
+        String m = config.orchestrationMode.trim().toUpperCase(Locale.ROOT);
+        return "SYMPHONIC_ORCHESTRA".equals(m) || "SYMPHONIC".equals(m) || "HOLLYWOOD".equals(m);
+    }
+
+    private String normalizeOrchestrationMode() {
+        return isSymphonicMode() ? "SYMPHONIC_ORCHESTRA" : "CLASSIC_5";
+    }
+
     private SectionArcInfo makeSection(
-            String name, SectionRole role, int startBar, int endBar, int energy, String dyn) {
+            String name, SectionRole role, MoodCompositionProfile.NarrativeStage stage,
+            int startBar, int endBar, int energy, String dyn) {
         SectionArcInfo info = new SectionArcInfo();
         info.sectionName = name;
         info.role = role.name();
+        info.narrativeStage = stage != null ? stage.name() : null;
         info.startBar = startBar;
         info.endBar = endBar;
         info.targetEnergy = energy;
@@ -1999,6 +2306,9 @@ public class CinematicEngineCore {
     }
 
     public DiatonicChord chordInfoForBar(Composition c, int bar) {
+        if (c != null && c.tensionBarChords != null && bar >= 0 && bar < c.tensionBarChords.size()) {
+            return c.tensionBarChords.get(bar);
+        }
         if (c != null && c.barChordDegrees != null && bar >= 0 && bar < c.barChordDegrees.size()) {
             int deg = Math.floorMod(c.barChordDegrees.get(bar), scaleChords.length);
             DiatonicChord base = scaleChords[deg];
@@ -2073,10 +2383,27 @@ public class CinematicEngineCore {
 
         double secondsPerBeat = 60.0 / config.bpm;
         double secondsPerTick = secondsPerBeat / PPQ;
+        data.orchestrationMode = normalizeOrchestrationMode();
+        SceneTensionAnalyzer.SceneCompositionDirective activeDir =
+            (c.sceneDirective != null && c.sceneDirective.active()) ? c.sceneDirective : this.sceneDirective;
+        if (activeDir != null && activeDir.active()) {
+            data.suspenseTrajectory = activeDir.trajectory().name();
+            data.sceneDirectiveSummary = activeDir.directiveSummary();
+            data.tensionEvents = new ArrayList<>(activeDir.tensionEvents());
+        }
 
-        OrchestrationIntelligenceEngine.populateArrangement(
-            data, c, barChords, sections, pitchClasses, config, pcToName(tonic), moodVelocity(), secondsPerTick
-        );
+        if (isSymphonicMode()) {
+            SymphonicOrchestrator.populateSymphonicArrangement(
+                data, c, barChords, sections, pitchClasses, config, pcToName(tonic), moodVelocity(), secondsPerTick
+            );
+        } else {
+            OrchestrationIntelligenceEngine.populateArrangement(
+                data, c, barChords, sections, pitchClasses, config, pcToName(tonic), moodVelocity(), secondsPerTick
+            );
+        }
+        if (activeDir != null && activeDir.active()) {
+            TensionPrimitives.applyTensionEventsToArrangement(data, config, activeDir, tonic, secondsPerTick);
+        }
         data.variationLabel = CompositionIdentityAnalyzer.deriveVariationLabel(c);
         data.variationSummary = CompositionIdentityAnalyzer.deriveVariationSummary(c, data, config);
         return data;
@@ -2105,6 +2432,7 @@ public class CinematicEngineCore {
             SectionArcInfo copy = new SectionArcInfo();
             copy.sectionName = s.sectionName;
             copy.role = s.role;
+            copy.narrativeStage = s.narrativeStage;
             copy.startBar = s.startBar;
             copy.endBar = s.endBar;
             copy.targetEnergy = s.targetEnergy;
@@ -2140,24 +2468,66 @@ public class CinematicEngineCore {
         Track bass = seq.createTrack();
         if (config.addBass) addProgram(bass, 4, 43);        // Contrabass
 
-        Map<String, Track> trackMap = Map.of(
-            "piano", lead,
-            "strings", strings,
-            "cello", cello,
-            "pad", pad,
-            "bass", bass
-        );
+        Map<String, Track> trackMap = new LinkedHashMap<>();
+        trackMap.put("piano", lead);
+        trackMap.put("strings", strings);
+        trackMap.put("cello", cello);
+        trackMap.put("pad", pad);
+        trackMap.put("bass", bass);
+
+        Map<String, Integer> extraTrackChannelMap = new LinkedHashMap<>();
+        Set<Integer> usedChannels = new HashSet<>(Set.of(0, 1, 2, 3, 4));
+        int nextDynamicChannel = 5;
+
+        if (arrangement != null && arrangement.notes != null) {
+            for (TrackNoteInfo note : arrangement.notes) {
+                if (note.pitch < 0 || note.track == null || note.track.isBlank()) continue;
+                String rawTrack = note.track;
+                String norm = com.cinematic.bgm.audio.OrchestralInstrumentCatalog.normalizeTrackKey(rawTrack);
+                if (trackMap.containsKey(rawTrack) || extraTrackChannelMap.containsKey(rawTrack)) continue;
+
+                var spec = com.cinematic.bgm.audio.OrchestralInstrumentCatalog.lookupByTrack(norm);
+                boolean isPerc = com.cinematic.bgm.audio.OrchestralInstrumentCatalog.isPercussion(
+                        note.channel, note.bank, norm);
+                int resolvedCh;
+                if (isPerc) {
+                    resolvedCh = com.cinematic.bgm.audio.OrchestralInstrumentCatalog.PERCUSSION_CHANNEL;
+                    usedChannels.add(resolvedCh);
+                } else if (note.channel >= 0 && note.channel <= 15
+                        && note.channel != com.cinematic.bgm.audio.OrchestralInstrumentCatalog.PERCUSSION_CHANNEL
+                        && !usedChannels.contains(note.channel)) {
+                    resolvedCh = note.channel;
+                    usedChannels.add(resolvedCh);
+                } else {
+                    resolvedCh = allocateMelodicChannel(spec.defaultChannel(), usedChannels, nextDynamicChannel);
+                    while (usedChannels.contains(nextDynamicChannel)
+                            || nextDynamicChannel == com.cinematic.bgm.audio.OrchestralInstrumentCatalog.PERCUSSION_CHANNEL) {
+                        nextDynamicChannel++;
+                    }
+                }
+                int resolvedProgram = (note.program > 0 || "piano".equals(norm))
+                        ? clamp(note.program, 0, 127)
+                        : spec.program();
+
+                Track extTrack = seq.createTrack();
+                int resolvedBank = Math.max(0, note.bank);
+                if (resolvedBank > 0 && resolvedBank < 128) {
+                    addControlChange(extTrack, resolvedCh, 0, clamp(resolvedBank, 0, 127), 0);
+                }
+                addProgram(extTrack, resolvedCh, resolvedProgram);
+                trackMap.put(rawTrack, extTrack);
+                extraTrackChannelMap.put(rawTrack, resolvedCh);
+            }
+        }
 
         if (arrangement != null && arrangement.expressionEvents != null) {
             for (ExpressionEvent evt : arrangement.expressionEvents) {
-                if ("strings".equals(evt.track) && !config.addStrings) continue;
-                if ("cello".equals(evt.track) && !config.addCello) continue;
-                if ("pad".equals(evt.track) && !config.addPads) continue;
-                if ("bass".equals(evt.track) && !config.addBass) continue;
+                if (!isLegacyTrackEnabled(evt.track)) continue;
 
                 Track target = trackMap.get(evt.track);
                 if (target != null) {
-                    addControlChange(target, evt.channel, evt.controller, evt.value, evt.tick);
+                    int ch = extraTrackChannelMap.getOrDefault(evt.track, clamp(evt.channel, 0, 15));
+                    addControlChange(target, ch, evt.controller, evt.value, evt.tick);
                 }
             }
         }
@@ -2165,14 +2535,12 @@ public class CinematicEngineCore {
         if (arrangement != null && arrangement.notes != null) {
             for (TrackNoteInfo note : arrangement.notes) {
                 if (note.pitch < 0) continue;
-                if ("strings".equals(note.track) && !config.addStrings) continue;
-                if ("cello".equals(note.track) && !config.addCello) continue;
-                if ("pad".equals(note.track) && !config.addPads) continue;
-                if ("bass".equals(note.track) && !config.addBass) continue;
+                if (!isLegacyTrackEnabled(note.track)) continue;
 
                 Track target = trackMap.get(note.track);
                 if (target != null) {
-                    addNote(target, note.channel, note.pitch, note.velocity, note.startTick, note.durationTick);
+                    int ch = extraTrackChannelMap.getOrDefault(note.track, clamp(note.channel, 0, 15));
+                    addNote(target, ch, note.pitch, note.velocity, note.startTick, note.durationTick);
                 }
             }
         }
@@ -2180,6 +2548,33 @@ public class CinematicEngineCore {
         ByteArrayOutputStream baos = new ByteArrayOutputStream();
         MidiSystem.write(seq, 1, baos);
         return baos.toByteArray();
+    }
+
+    private boolean isLegacyTrackEnabled(String track) {
+        if ("strings".equals(track)) return config.addStrings;
+        if ("cello".equals(track)) return config.addCello;
+        if ("pad".equals(track)) return config.addPads;
+        if ("bass".equals(track)) return config.addBass;
+        return true;
+    }
+
+    private static int allocateMelodicChannel(int preferred, Set<Integer> usedChannels, int fallbackStart) {
+        if (preferred >= 0 && preferred <= 15
+                && preferred != com.cinematic.bgm.audio.OrchestralInstrumentCatalog.PERCUSSION_CHANNEL
+                && usedChannels.add(preferred)) {
+            return preferred;
+        }
+        for (int ch = Math.max(5, fallbackStart); ch <= 15; ch++) {
+            if (ch != com.cinematic.bgm.audio.OrchestralInstrumentCatalog.PERCUSSION_CHANNEL && usedChannels.add(ch)) {
+                return ch;
+            }
+        }
+        for (int ch = 5; ch <= 15; ch++) {
+            if (ch != com.cinematic.bgm.audio.OrchestralInstrumentCatalog.PERCUSSION_CHANNEL && usedChannels.add(ch)) {
+                return ch;
+            }
+        }
+        return 1;
     }
 
     private void addTempo(Track track) throws Exception {
@@ -2357,6 +2752,9 @@ public class CinematicEngineCore {
     }
 
     private int moodVelocity() {
+        if (directionProfile.active() || isSymphonicMode()) {
+            return MoodCompositionProfile.resolve(config.mood).baseVelocity();
+        }
         return switch (config.mood) {
             case "SAD" -> 65;
             case "ROMANTIC" -> 73;
@@ -2368,6 +2766,9 @@ public class CinematicEngineCore {
     }
 
     private double moodAscendingWeight() {
+        if (directionProfile.active() || isSymphonicMode()) {
+            return MoodCompositionProfile.resolve(config.mood).ascendingWeight();
+        }
         return switch (config.mood) {
             case "SAD" -> 0.85;
             case "DARK" -> 0.9;
@@ -2377,6 +2778,9 @@ public class CinematicEngineCore {
     }
 
     private double moodDescendingWeight() {
+        if (directionProfile.active() || isSymphonicMode()) {
+            return MoodCompositionProfile.resolve(config.mood).descendingWeight();
+        }
         return switch (config.mood) {
             case "SAD", "EMOTIONAL" -> 1.2;
             case "HOPEFUL", "EPIC" -> 0.9;
@@ -2385,13 +2789,15 @@ public class CinematicEngineCore {
     }
 
     private double moodRestProbabilityForProfile(RhythmProfile profile) {
-        double base = switch (config.mood) {
-            case "SAD", "EMOTIONAL" -> 0.13;
-            case "ROMANTIC" -> 0.10;
-            case "DARK" -> 0.08;
-            case "EPIC" -> 0.025;
-            default -> 0.06;
-        };
+        double base = (directionProfile.active() || isSymphonicMode())
+            ? MoodCompositionProfile.resolve(config.mood).restChance()
+            : switch (config.mood) {
+                case "SAD", "EMOTIONAL" -> 0.13;
+                case "ROMANTIC" -> 0.10;
+                case "DARK" -> 0.08;
+                case "EPIC" -> 0.025;
+                default -> 0.06;
+            };
         return switch (profile) {
             case SPACIOUS -> Math.min(0.20, base + 0.04);
             case DRIVING -> Math.max(0.015, base * 0.5);

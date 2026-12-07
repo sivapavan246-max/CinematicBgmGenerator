@@ -404,7 +404,8 @@ public class CompositionService {
             parentArr.dynamicsSummary,
             nextArch,
             refinedSections,
-            new CompositionDirective(rhythmHint, contourHint, harmonicStrategy, apexLift, endingStyle, noteText)
+            new CompositionDirective(rhythmHint, contourHint, harmonicStrategy, apexLift, endingStyle, noteText),
+            parentArr.orchestrationMode
         );
 
         return generateAndSaveInternal(userId, refinedReq, null, parent.getId(), noteText);
@@ -499,6 +500,10 @@ public class CompositionService {
         c.addPads = req.addPads();
         c.addBass = req.addBass();
         c.archetype = req.archetype();
+        c.sceneDescription = req.sceneDescription();
+        if (req.orchestrationMode() != null && !req.orchestrationMode().isBlank()) {
+            c.orchestrationMode = req.orchestrationMode().trim();
+        }
         if (req.sectionHints() != null && !req.sectionHints().isEmpty()) {
             c.sectionHints = new ArrayList<>(req.sectionHints().size());
             for (SectionHintDto h : req.sectionHints()) {

@@ -105,7 +105,9 @@ public class RuleBasedCreativeDirector implements CreativeDirectorPort {
             suggestedArchetype = a.recommendedArchetype().name();
         } else if (variant == 1) {
             interpTitle = "Intimate Chamber Reflection";
-            mood = ("EPIC".equals(a.primaryMood()) || "DARK".equals(a.primaryMood())) ? "EMOTIONAL" : a.primaryMood();
+            mood = ("EPIC".equals(a.primaryMood()) || "DARK".equals(a.primaryMood()))
+                ? "EMOTIONAL"
+                : ("HORROR".equals(a.primaryMood()) || "THRILLER".equals(a.primaryMood()) ? a.primaryMood() : a.primaryMood());
             scale = pickAlternateScale(a, List.of("D_DORIAN", "A_MINOR", "A_MELODIC_MINOR", "ENGINE_DEFAULT"));
             bpm = clamp(a.baseBpm() - 14 - (cycle * 3), 48, 128);
             bars = clamp(req.preferredBars() != null ? req.preferredBars() : Math.max(6, a.baseBars()), 4, 32);
@@ -335,6 +337,8 @@ public class RuleBasedCreativeDirector implements CreativeDirectorPort {
         return switch (mood) {
             case "SAD" -> "Quiet Solitude -> Aching Memory -> Emotional Crest -> Tender Resignation";
             case "DARK" -> "Creeping Unease -> Tightening Suspense -> Confrontation -> Lingering Shadow";
+            case "THRILLER" -> "Paranoia & Ostinato -> Sudden Withdrawal -> Caesura Breath -> Sharp Reveal";
+            case "HORROR" -> "Low Drone Void -> Eerie Disquiet -> Extended Silence -> Unresolved Stinger";
             case "EPIC" -> "Call to Arms -> Gathering Momentum -> Heroic Summit -> Victorious Resolve";
             case "HOPEFUL" -> "First Light -> Expanding Horizon -> Uplifting Flight -> Serene Arrival";
             case "ROMANTIC" -> "Gentle Glance -> Warmth & Longing -> Heartfelt Bloom -> Lingering Embrace";

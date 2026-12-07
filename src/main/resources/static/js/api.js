@@ -184,6 +184,9 @@ export const api = {
     getAudioStatus() {
         return request('/api/audio/status');
     },
+    getAudioCatalog() {
+        return request('/api/audio/catalog');
+    },
     startAudioJob(compositionId, payload) {
         return request(`/api/compositions/${compositionId}/audio/jobs`, {
             method: 'POST',
