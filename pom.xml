@@ -43,6 +43,12 @@
             <artifactId>mysql-connector-j</artifactId>
             <scope>runtime</scope>
         </dependency>
+        <!-- Pure Java LAME MP3 encoder (LGPL v2.1+, no native binary required) -->
+        <dependency>
+            <groupId>io.github.raphimc</groupId>
+            <artifactId>jump3r</artifactId>
+            <version>1.0.6</version>
+        </dependency>
         <dependency>
             <groupId>com.h2database</groupId>
             <artifactId>h2</artifactId>

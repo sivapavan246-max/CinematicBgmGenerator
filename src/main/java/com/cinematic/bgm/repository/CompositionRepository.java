@@ -9,4 +9,7 @@ import java.util.Optional;
 public interface CompositionRepository extends JpaRepository<CompositionEntity, Long> {
     List<CompositionEntity> findByUserIdOrderByCreatedAtDesc(Long userId);
     Optional<CompositionEntity> findByIdAndUserId(Long id, Long userId);
+    List<CompositionEntity> findByUserIdAndBatchIdOrderByIdAsc(Long userId, String batchId);
+    List<CompositionEntity> findByUserIdAndFavouriteTrueOrderByCreatedAtDesc(Long userId);
+    List<CompositionEntity> findByUserIdAndSelectedTrueOrderByCreatedAtDesc(Long userId);
 }

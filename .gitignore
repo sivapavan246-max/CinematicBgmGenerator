@@ -1,0 +1,25 @@
+# Build output
+target/
+
+# Environment & secret files
+.env
+.env.*
+**/.env
+**/.env.*
+*.pem
+*.key
+*.p12
+*.pfx
+
+# Logs, archives & DB dumps
+*.log
+*.zip
+*.dump
+*.bak
+
+# IDEs & OS files
+.idea/
+*.iml
+.vscode/
+.DS_Store
+Thumbs.db

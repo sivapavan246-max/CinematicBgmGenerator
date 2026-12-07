@@ -50,6 +50,15 @@ export const api = {
     getMetadata() {
         return request('/api/engine/metadata');
     },
+    getDirectorStatus() {
+        return request('/api/director/status');
+    },
+    planScene(payload) {
+        return request('/api/director/plan', {
+            method: 'POST',
+            body: JSON.stringify(payload)
+        });
+    },
     register(payload) {
         return request('/api/auth/register', {
             method: 'POST',
@@ -141,21 +150,59 @@ export const api = {
         }
         return finalResult;
     },
-    getHistory() {
-        return request('/api/compositions');
+    getHistory(filter = 'ALL') {
+        const q = filter && filter !== 'ALL' ? `?filter=${encodeURIComponent(filter)}` : '';
+        return request(`/api/compositions${q}`);
     },
     getComposition(id) {
         return request(`/api/compositions/${id}`);
     },
+    toggleFavourite(id, value) {
+        return request(`/api/compositions/${id}/favourite`, {
+            method: 'PATCH',
+            body: JSON.stringify(value === undefined ? {} : { value })
+        });
+    },
+    selectComposition(id, value) {
+        return request(`/api/compositions/${id}/select`, {
+            method: 'PATCH',
+            body: JSON.stringify(value === undefined ? {} : { value })
+        });
+    },
+    compareCompositions(ids) {
+        return request(`/api/compositions/compare?ids=${ids.join(',')}`);
+    },
+    refineComposition(id, payload) {
+        return request(`/api/compositions/${id}/refine`, {
+            method: 'POST',
+            body: JSON.stringify(payload || {})
+        });
+    },
     deleteComposition(id) {
         return request(`/api/compositions/${id}`, { method: 'DELETE' });
     },
-    async downloadFile(url, fallbackFilename) {
+    getAudioStatus() {
+        return request('/api/audio/status');
+    },
+    startAudioJob(compositionId, payload) {
+        return request(`/api/compositions/${compositionId}/audio/jobs`, {
+            method: 'POST',
+            body: JSON.stringify(payload || {})
+        });
+    },
+    getAudioJob(jobId) {
+        return request(`/api/audio/jobs/${jobId}`);
+    },
+    async fetchBlob(url, fallbackFilename) {
         const res = await request(url);
         const blob = await res.blob();
         const disposition = res.headers.get('Content-Disposition') || '';
         const match = disposition.match(/filename="?([^"]+)"?/i);
         const filename = match ? match[1] : fallbackFilename;
+        return { blob, filename };
+    },
+    async downloadFile(url, fallbackFilename) {
+        const { blob, filename } = await this.fetchBlob(url, fallbackFilename);
 
         const objectUrl = URL.createObjectURL(blob);
         const a = document.createElement('a');

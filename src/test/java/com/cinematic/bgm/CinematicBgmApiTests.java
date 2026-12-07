@@ -397,4 +397,57 @@ class CinematicBgmApiTests {
             assertEquals("SAD", item.get("mood").asText());
         }
     }
+
+    @Test
+    void preservesScaleAndDiatonicChordsAcrossPresetsInApi() throws Exception {
+        String token = registerAndGetToken("theoryuser", "theoryuser@example.com");
+
+        String[][] presetCases = {
+            {"C D E G A B C D E G A B", "C", "Major Hexatonic", "C"},
+            {"A B C D E F G A B C D E", "A", "Natural Minor (Aeolian)", "Am"},
+            {"D E F G A B C D E F G A", "D", "Dorian", "Dm"},
+            {"C# D E F# G# A B C# D E F# G#", "C#", "Phrygian", "C#m"},
+            {"F G A B C D E F G A B C", "F", "Lydian", "F"}
+        };
+
+        for (String[] preset : presetCases) {
+            String req = String.format("""
+                {
+                  "notes":"%s",
+                  "bpm":84,
+                  "mood":"EMOTIONAL",
+                  "count":3,
+                  "bars":8,
+                  "motifEnabled":true,
+                  "motifLength":4,
+                  "motifVariation":2,
+                  "addStrings":true,
+                  "addCello":true,
+                  "addPads":true,
+                  "addBass":true
+                }
+                """, preset[0]);
+
+            MvcResult res = mockMvc.perform(post("/api/compositions/generate")
+                    .header("Authorization", "Bearer " + token)
+                    .contentType(MediaType.APPLICATION_JSON)
+                    .content(req))
+                .andExpect(status().isCreated())
+                .andExpect(jsonPath("$.created").value(3))
+                .andReturn();
+
+            JsonNode root = objectMapper.readTree(res.getResponse().getContentAsString());
+            for (JsonNode comp : root.get("compositions")) {
+                JsonNode arr = comp.get("arrangement");
+                assertEquals(preset[1], arr.get("tonicNoteName").asText());
+                assertEquals(preset[2], arr.get("scaleName").asText());
+                JsonNode chords = arr.get("chords");
+                assertEquals(8, chords.size());
+                JsonNode lastChord = chords.get(chords.size() - 1);
+                assertEquals(preset[3], lastChord.get("chordSymbol").asText());
+                assertNotNull(lastChord.get("romanNumeral").asText());
+                assertNotNull(lastChord.get("quality").asText());
+            }
+        }
+    }
 }

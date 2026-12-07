@@ -43,7 +43,7 @@ public class SecurityConfig {
             )
             .authorizeHttpRequests(auth -> auth
                 .requestMatchers(
-                    "/", "/index.html", "/css/**", "/js/**", "/favicon.ico",
+                    "/", "/index.html", "/css/**", "/js/**", "/images/**", "/favicon.ico",
                     "/api/auth/register", "/api/auth/login", "/api/engine/metadata", "/error"
                 ).permitAll()
                 .anyRequest().authenticated()

@@ -2,8 +2,8 @@ import { api, getToken, setToken } from './api.js';
 import { CinematicAudioEngine } from './audio.js';
 
 const TRACK_META = [
-    { id: 'piano', label: 'Piano', color: '#f0b354' },
-    { id: 'strings', label: 'Strings', color: '#38bdf8' },
+    { id: 'piano', label: 'Piano', color: '#29AED2' },
+    { id: 'strings', label: 'Strings', color: '#60a5fa' },
     { id: 'cello', label: 'Cello', color: '#fb923c' },
     { id: 'pad', label: 'Pad', color: '#a78bfa' },
     { id: 'bass', label: 'Bass', color: '#34d399' }
@@ -15,16 +15,94 @@ const VALID_NOTE_MAP = {
     'G#': 8, 'AB': 8, 'A': 9, 'A#': 10, 'BB': 10, 'B': 11, 'CB': 11
 };
 
+const NOTE_TOKEN_REGEX = /^([A-Ga-g])([#\u266FbB\u266D\u266E])?([0-9]+)?$/;
+const LETTERS = ['C', 'D', 'E', 'F', 'G', 'A', 'B'];
+const LETTER_BASE_PCS = { C: 0, D: 2, E: 4, F: 5, G: 7, A: 9, B: 11 };
+const CHROMATIC_FLAT_DISPLAY = ['C', 'D♭', 'D', 'E♭', 'E', 'F', 'G♭', 'G', 'A♭', 'A', 'B♭', 'B'];
+const CHROMATIC_SHARP_DISPLAY = ['C', 'C#', 'D', 'D#', 'E', 'F', 'F#', 'G', 'G#', 'A', 'A#', 'B'];
+const SCALE_INTERVALS = {
+    MAJOR: [0, 2, 4, 5, 7, 9, 11],
+    MINOR: [0, 2, 3, 5, 7, 8, 10],
+    HARMONIC_MINOR: [0, 2, 3, 5, 7, 8, 11],
+    DORIAN: [0, 2, 3, 5, 7, 9, 10],
+    PHRYGIAN: [0, 1, 3, 5, 7, 8, 10],
+    LYDIAN: [0, 2, 4, 6, 7, 9, 11],
+    MIXOLYDIAN: [0, 2, 4, 5, 7, 9, 10],
+    PENTATONIC_MAJOR: [0, 2, 4, 7, 9],
+    PENTATONIC_MINOR: [0, 3, 5, 7, 10]
+};
+
+function normalizeNoteLookupKey(raw) {
+    if (!raw || typeof raw !== 'string') return null;
+    const match = raw.trim().match(NOTE_TOKEN_REGEX);
+    if (!match) return null;
+    const letter = match[1].toUpperCase();
+    const acc = match[2];
+    if (!acc || acc === '\u266E') return letter;
+    if (acc === '#' || acc === '\u266F') return `${letter}#`;
+    return `${letter}B`;
+}
+
+function buildScalePool(rootKey, scaleId) {
+    const keyMatch = rootKey && rootKey.trim().match(NOTE_TOKEN_REGEX);
+    if (!keyMatch) return null;
+    const lookupKey = normalizeNoteLookupKey(rootKey);
+    const rootPc = VALID_NOTE_MAP[lookupKey];
+    if (rootPc === undefined) return null;
+
+    const intervals = SCALE_INTERVALS[scaleId] || SCALE_INTERVALS.MAJOR;
+    const preferFlats = rootKey.includes('♭') || rootKey.includes('b') ||
+        rootKey === 'F' || (rootKey === 'C' && (scaleId === 'MINOR' || scaleId === 'HARMONIC_MINOR' || scaleId === 'DORIAN' || scaleId === 'PHRYGIAN')) ||
+        (rootKey === 'G' && (scaleId === 'MINOR' || scaleId === 'HARMONIC_MINOR' || scaleId === 'DORIAN' || scaleId === 'PHRYGIAN')) ||
+        (rootKey === 'D' && (scaleId === 'MINOR' || scaleId === 'HARMONIC_MINOR' || scaleId === 'PHRYGIAN'));
+
+    let scaleNotes;
+    if (intervals.length === 7) {
+        const rootLetterIdx = LETTERS.indexOf(keyMatch[1].toUpperCase());
+        scaleNotes = intervals.map((semis, deg) => {
+            const targetPc = (rootPc + semis) % 12;
+            const letter = LETTERS[(rootLetterIdx + deg) % 7];
+            const naturalPc = LETTER_BASE_PCS[letter];
+            let diff = targetPc - naturalPc;
+            if (diff > 6) diff -= 12;
+            if (diff < -6) diff += 12;
+            if (diff === 0) return letter;
+            if (diff === -1) return `${letter}♭`;
+            if (diff === 1) return `${letter}#`;
+            return (preferFlats ? CHROMATIC_FLAT_DISPLAY : CHROMATIC_SHARP_DISPLAY)[targetPc];
+        });
+    } else {
+        const chromatic = preferFlats ? CHROMATIC_FLAT_DISPLAY : CHROMATIC_SHARP_DISPLAY;
+        scaleNotes = intervals.map(semis => chromatic[(rootPc + semis) % 12]);
+    }
+
+    const pool = [];
+    for (let i = 0; i < 12; i++) {
+        pool.push(scaleNotes[i % scaleNotes.length]);
+    }
+    return pool.join(' ');
+}
+
 const state = {
     user: null,
     history: [],
+    historyFilterMode: 'ALL',
     batch: [],
+    batchFilterMode: 'ALL',
     batchRequested: 0,
     batchExhausted: false,
+    batchSimilaritySummary: null,
+    batchCloseWarnings: [],
+    compareIds: new Set(),
+    comparisonData: null,
     activeComp: null,
     activeNotesNow: [],
     currentTimeSec: 0,
-    pianoRollRects: []
+    pianoRollRects: [],
+    directorPlans: [],
+    appliedDirectorPlan: null,
+    renderedAudioObjectUrl: null,
+    refineTargetComp: null
 };
 
 const els = {
@@ -36,8 +114,16 @@ const els = {
     historyCountBadge: document.getElementById('history-count-badge'),
     authHint: document.getElementById('auth-hint'),
 
+    inputScene: document.getElementById('input-scene'),
+    inputInterpretations: document.getElementById('input-interpretations'),
+    btnDirectorPlan: document.getElementById('btn-director-plan'),
+    directorError: document.getElementById('director-error'),
+    directorPlansList: document.getElementById('director-plans-list'),
+
     generateForm: document.getElementById('generate-form'),
     inputTitle: document.getElementById('input-title'),
+    selectMusicalKey: document.getElementById('select-musical-key'),
+    selectMusicalScale: document.getElementById('select-musical-scale'),
     inputNotes: document.getElementById('input-notes'),
     notesValidationPill: document.getElementById('notes-validation-pill'),
     inputBpmRange: document.getElementById('input-bpm-range'),
@@ -65,11 +151,27 @@ const els = {
     activeStage: document.getElementById('active-stage'),
     batchBar: document.getElementById('batch-bar'),
     batchCountBadge: document.getElementById('batch-count-badge'),
+    batchQuickTabs: document.getElementById('batch-quick-tabs'),
+    btnCompareSelected: document.getElementById('btn-compare-selected'),
+    batchSimilarityBanner: document.getElementById('batch-similarity-banner'),
     batchFilter: document.getElementById('batch-filter'),
     batchPills: document.getElementById('batch-pills'),
 
+    comparisonPanel: document.getElementById('comparison-panel'),
+    btnCloseCompare: document.getElementById('btn-close-compare'),
+    compareDifferences: document.getElementById('compare-differences'),
+    compareSimilarWarn: document.getElementById('compare-similar-warn'),
+    compareGrid: document.getElementById('compare-grid'),
+
     cueTitle: document.getElementById('cue-title'),
     cueMoodBadge: document.getElementById('cue-mood-badge'),
+    cueScaleBadge: document.getElementById('cue-scale-badge'),
+    cueVariationLabel: document.getElementById('cue-variation-label'),
+    cueSelectedBadge: document.getElementById('cue-selected-badge'),
+    cueParentBadge: document.getElementById('cue-parent-badge'),
+    btnCueFavourite: document.getElementById('btn-cue-favourite'),
+    btnCueSelect: document.getElementById('btn-cue-select'),
+    btnCueRefine: document.getElementById('btn-cue-refine'),
     statBpm: document.getElementById('stat-bpm'),
     statBars: document.getElementById('stat-bars'),
     statDuration: document.getElementById('stat-duration'),
@@ -77,6 +179,23 @@ const els = {
     statStem: document.getElementById('stat-stem'),
     btnExportMidi: document.getElementById('btn-export-midi'),
     btnExportXml: document.getElementById('btn-export-xml'),
+    btnExportWav: document.getElementById('btn-export-wav'),
+    btnExportMp3: document.getElementById('btn-export-mp3'),
+
+    inputFxReverb: document.getElementById('input-fx-reverb'),
+    inputFxRoom: document.getElementById('input-fx-room'),
+    inputFxGain: document.getElementById('input-fx-gain'),
+    fxReverbVal: document.getElementById('fx-reverb-val'),
+    fxRoomVal: document.getElementById('fx-room-val'),
+    fxGainVal: document.getElementById('fx-gain-val'),
+    audioRenderProgress: document.getElementById('audio-render-progress'),
+    audioRenderStage: document.getElementById('audio-render-stage'),
+    audioRenderPct: document.getElementById('audio-render-pct'),
+    audioRenderFill: document.getElementById('audio-render-fill'),
+    audioRenderError: document.getElementById('audio-render-error'),
+    audioRenderedPreview: document.getElementById('audio-rendered-preview'),
+    audioRenderedLabel: document.getElementById('audio-rendered-label'),
+    audioRenderedPlayer: document.getElementById('audio-rendered-player'),
 
     btnPlay: document.getElementById('btn-play'),
     btnPause: document.getElementById('btn-pause'),
@@ -100,8 +219,29 @@ const els = {
     historyDrawer: document.getElementById('history-drawer'),
     drawerBackdrop: document.getElementById('drawer-backdrop'),
     btnCloseHistory: document.getElementById('btn-close-history'),
+    historyFilterTabs: document.getElementById('history-filter-tabs'),
     historySearch: document.getElementById('history-search'),
     historyList: document.getElementById('history-list'),
+
+    refineModal: document.getElementById('refine-modal'),
+    btnCloseRefine: document.getElementById('btn-close-refine'),
+    btnCancelRefine: document.getElementById('btn-cancel-refine'),
+    refineForm: document.getElementById('refine-form'),
+    refineParentLabel: document.getElementById('refine-parent-label'),
+    refineTitle: document.getElementById('refine-title'),
+    refinePreset: document.getElementById('refine-preset'),
+    refineEnergy: document.getElementById('refine-energy'),
+    refineEnergyVal: document.getElementById('refine-energy-val'),
+    refineTempo: document.getElementById('refine-tempo'),
+    refineTempoVal: document.getElementById('refine-tempo-val'),
+    refineCount: document.getElementById('refine-count'),
+    refineStrings: document.getElementById('refine-strings'),
+    refineCello: document.getElementById('refine-cello'),
+    refinePads: document.getElementById('refine-pads'),
+    refineBass: document.getElementById('refine-bass'),
+    refineNote: document.getElementById('refine-note'),
+    refineError: document.getElementById('refine-error'),
+    btnSubmitRefine: document.getElementById('btn-submit-refine'),
 
     authModal: document.getElementById('auth-modal'),
     btnCloseAuth: document.getElementById('btn-close-auth'),
@@ -202,8 +342,8 @@ function validateNotesLive() {
     let invalidNote = null;
 
     for (const t of tokens) {
-        const cleaned = t.trim().toUpperCase().replace(/[0-9]/g, '');
-        if (!(cleaned in VALID_NOTE_MAP)) {
+        const cleaned = normalizeNoteLookupKey(t);
+        if (!cleaned || !(cleaned in VALID_NOTE_MAP)) {
             invalidNote = t;
             break;
         }
@@ -275,39 +415,75 @@ function renderBatchBar() {
     }
 
     const q = (els.batchFilter ? els.batchFilter.value.trim().toLowerCase() : '');
+    if (els.btnCompareSelected) {
+        els.btnCompareSelected.textContent = `Compare Selected (${state.compareIds.size})`;
+        els.btnCompareSelected.disabled = state.batch.length < 2 && state.compareIds.size < 2;
+    }
+    if (els.batchSimilarityBanner) {
+        if (state.batchSimilaritySummary) {
+            const extraWarn = state.batchCloseWarnings && state.batchCloseWarnings.length
+                ? ' • Note: ' + state.batchCloseWarnings[0]
+                : '';
+            els.batchSimilarityBanner.textContent = state.batchSimilaritySummary + extraWarn;
+            els.batchSimilarityBanner.classList.remove('hidden');
+        } else {
+            els.batchSimilarityBanner.classList.add('hidden');
+            els.batchSimilarityBanner.textContent = '';
+        }
+    }
+
     els.batchPills.innerHTML = '';
     const fragment = document.createDocumentFragment();
 
     state.batch.forEach((comp, idx) => {
         const displayIndex = idx + 1;
+        if (state.batchFilterMode === 'FAVOURITES' && !comp.favourite) return;
+        if (state.batchFilterMode === 'SELECTED' && !comp.selected) return;
         if (q) {
-            const haystack = `#${displayIndex} ${comp.title} ${comp.stem} ${comp.mood} ${comp.orchestrationSummary || ''}`.toLowerCase();
+            const haystack = `#${displayIndex} ${comp.title} ${comp.stem} ${comp.mood} ${comp.variationLabel || ''} ${comp.orchestrationSummary || ''}`.toLowerCase();
             if (!haystack.includes(q)) return;
         }
 
         const isSelected = Boolean(state.activeComp && state.activeComp.id === comp.id);
         const isPlaying = isSelected && audio.state === 'PLAYING';
         const isPaused = isSelected && audio.state === 'PAUSED';
+        const inCompare = state.compareIds.has(comp.id);
 
         const row = document.createElement('div');
-        row.className = `batch-item ${isSelected ? 'active' : ''}`;
+        row.className = `batch-item ${isSelected ? 'active' : ''} ${comp.selected ? 'is-selected' : ''} ${comp.favourite ? 'is-favourite' : ''}`;
         row.dataset.compId = String(comp.id);
 
         const playLabel = isPlaying ? '❚❚ Pause' : (isPaused ? '▶ Resume' : '▶ Play');
         const orchText = comp.orchestrationSummary || comp.arrangement?.orchestrationSummary || '';
+        const scaleText = comp.arrangement?.tonicNoteName
+            ? `${comp.arrangement.tonicNoteName} ${comp.arrangement.scaleName || ''}`.trim()
+            : '';
+        const varLabel = comp.variationLabel || comp.arrangement?.variationLabel || '';
 
         row.innerHTML = `
             <button type="button" class="batch-item-select" title="Select &amp; inspect composition #${displayIndex}">
                 <span class="batch-idx">#${displayIndex}</span>
                 <span class="batch-item-main">
-                    <strong class="batch-item-title">${escapeHtml(comp.title)}</strong>
-                    <span class="batch-item-meta mono-val">${escapeHtml(comp.stem)} &bull; ${comp.bpm} BPM &bull; ${comp.bars} bars &bull; ${comp.durationSeconds.toFixed(1)}s &bull; ${comp.totalNotes} notes</span>
+                    <strong class="batch-item-title">
+                        ${escapeHtml(comp.title)}
+                        ${comp.selected ? '<span class="selected-badge">&#10003; Preferred</span>' : ''}
+                        ${comp.parentCompositionId ? '<span class="refined-badge">&#8627; Refined</span>' : ''}
+                        ${varLabel ? `<span class="variation-badge">${escapeHtml(varLabel)}</span>` : ''}
+                    </strong>
+                    <span class="batch-item-meta mono-val">${escapeHtml(comp.stem)} &bull; ${escapeHtml(scaleText || comp.mood)} &bull; ${comp.bpm} BPM &bull; ${comp.bars} bars &bull; ${comp.durationSeconds.toFixed(1)}s</span>
                     ${orchText ? `<span class="batch-item-orch">${escapeHtml(orchText)}</span>` : ''}
                 </span>
             </button>
             <div class="batch-item-actions">
+                <label class="compare-toggle-lbl" title="Include in side-by-side comparison">
+                    <input type="checkbox" class="chk-item-compare" ${inCompare ? 'checked' : ''}>
+                    <span>Compare</span>
+                </label>
+                <button type="button" class="btn btn-ghost btn-xs fav-btn ${comp.favourite ? 'active' : ''}" title="Toggle Favourite">${comp.favourite ? '★' : '☆'}</button>
+                <button type="button" class="btn btn-secondary btn-xs select-btn ${comp.selected ? 'active' : ''}" title="Mark as Preferred">${comp.selected ? '✓ Selected' : 'Select'}</button>
                 <button type="button" class="btn ${isPlaying ? 'btn-primary' : 'btn-secondary'} btn-xs btn-item-play">${playLabel}</button>
                 <button type="button" class="btn btn-ghost btn-xs btn-item-stop" ${isSelected && audio.state !== 'STOPPED' ? '' : 'disabled'}>■ Stop</button>
+                <button type="button" class="btn btn-secondary btn-xs btn-item-refine" title="Refine a new variation">Refine</button>
                 <button type="button" class="btn btn-secondary btn-xs btn-item-midi" title="Export MIDI (.mid)">MIDI</button>
                 <button type="button" class="btn btn-secondary btn-xs btn-item-xml" title="Export MusicXML (.musicxml)">MusicXML</button>
             </div>
@@ -317,21 +493,30 @@ function renderBatchBar() {
             selectComposition(comp);
         });
 
+        row.querySelector('.chk-item-compare').addEventListener('change', (e) => {
+            toggleCompareSelection(comp.id, e.target.checked);
+        });
+
+        row.querySelector('.fav-btn').addEventListener('click', () => {
+            handleToggleFavourite(comp);
+        });
+
+        row.querySelector('.select-btn').addEventListener('click', () => {
+            handleTogglePreferred(comp);
+        });
+
         row.querySelector('.btn-item-play').addEventListener('click', () => {
-            if (!state.activeComp || state.activeComp.id !== comp.id || audio.state === 'STOPPED') {
-                selectComposition(comp);
-                audio.play().catch(err => showToast(err.message, true));
-            } else if (audio.state === 'PLAYING') {
-                audio.pause();
-            } else if (audio.state === 'PAUSED') {
-                audio.resume().catch(err => showToast(err.message, true));
-            }
+            switchCandidatePlayback(comp);
         });
 
         row.querySelector('.btn-item-stop').addEventListener('click', () => {
             if (state.activeComp && state.activeComp.id === comp.id) {
                 audio.stop();
             }
+        });
+
+        row.querySelector('.btn-item-refine').addEventListener('click', () => {
+            openRefineModal(comp);
         });
 
         row.querySelector('.btn-item-midi').addEventListener('click', () => {
@@ -376,20 +561,413 @@ function updateBatchPlaybackUI() {
         playBtn.classList.toggle('btn-secondary', !isPlaying);
         stopBtn.disabled = !(isSelected && audio.state !== 'STOPPED');
     });
+    if (els.compareGrid) {
+        els.compareGrid.querySelectorAll('.compare-card').forEach(card => {
+            const isCompActive = activeId && card.dataset.compId === activeId;
+            const playBtn = card.querySelector('.btn-cmp-play');
+            if (!playBtn) return;
+            const isPlaying = isCompActive && audio.state === 'PLAYING';
+            const isPaused = isCompActive && audio.state === 'PAUSED';
+            playBtn.textContent = isPlaying ? '❚❚ Pause' : (isPaused ? '▶ Resume' : '▶ Audition');
+        });
+    }
+}
+
+function stopRenderedHtmlPreview() {
+    if (els.audioRenderedPlayer && !els.audioRenderedPlayer.paused) {
+        els.audioRenderedPlayer.pause();
+    }
+}
+
+function switchCandidatePlayback(comp) {
+    stopRenderedHtmlPreview();
+    if (!state.activeComp || state.activeComp.id !== comp.id) {
+        selectComposition(comp);
+        audio.switchAndPlay(comp).catch(err => showToast(err.message, true));
+    } else if (audio.state === 'STOPPED') {
+        audio.play().catch(err => showToast(err.message, true));
+    } else if (audio.state === 'PLAYING') {
+        audio.pause();
+    } else if (audio.state === 'PAUSED') {
+        audio.resume().catch(err => showToast(err.message, true));
+    }
+}
+
+function toggleCompareSelection(compId, checked) {
+    if (checked) {
+        if (state.compareIds.size >= 4) {
+            showToast('Comparing up to 4 candidates at once for readability. Uncheck one to swap.', true);
+            renderBatchBar();
+            return;
+        }
+        state.compareIds.add(compId);
+    } else {
+        state.compareIds.delete(compId);
+    }
+    if (els.btnCompareSelected) {
+        els.btnCompareSelected.textContent = `Compare Selected (${state.compareIds.size})`;
+    }
+}
+
+async function handleToggleFavourite(comp) {
+    if (!comp || !state.user) return;
+    try {
+        const updated = await api.toggleFavourite(comp.id, !comp.favourite);
+        syncSelectionAndFavouriteState(updated);
+        showToast(updated.favourite
+            ? `Added "${updated.title}" to Favourites ★`
+            : `Removed "${updated.title}" from Favourites (composition kept).`);
+    } catch (err) {
+        showToast(err.message, true);
+    }
+}
+
+async function handleTogglePreferred(comp) {
+    if (!comp || !state.user) return;
+    try {
+        const updated = await api.selectComposition(comp.id, !comp.selected);
+        syncSelectionAndFavouriteState(updated);
+        showToast(updated.selected
+            ? `Marked "${updated.title}" as your Preferred Selection ✓`
+            : `Cleared preferred mark from "${updated.title}".`);
+    } catch (err) {
+        showToast(err.message, true);
+    }
+}
+
+function syncSelectionAndFavouriteState(updated) {
+    if (!updated) return;
+    const applyFields = (target) => {
+        if (!target) return;
+        if (updated.selected && updated.batchId && target.batchId === updated.batchId && target.id !== updated.id) {
+            target.selected = false;
+        }
+        if (target.id === updated.id) {
+            target.favourite = Boolean(updated.favourite);
+            target.selected = Boolean(updated.selected);
+        }
+    };
+    state.batch.forEach(applyFields);
+    state.history.forEach(applyFields);
+    applyFields(state.activeComp);
+
+    if (state.comparisonData && Array.isArray(state.comparisonData.items)) {
+        state.comparisonData.items.forEach(item => {
+            if (updated.selected && updated.batchId) {
+                const matchBatch = state.batch.find(b => b.id === item.id);
+                if (matchBatch && matchBatch.batchId === updated.batchId && item.id !== updated.id) {
+                    item.selected = false;
+                }
+            }
+            if (item.id === updated.id) {
+                item.favourite = Boolean(updated.favourite);
+                item.selected = Boolean(updated.selected);
+            }
+        });
+        renderComparisonPanel();
+    }
+    renderBatchBar();
+    renderCueHeaderState();
+    renderHistoryList();
+}
+
+async function loadAndShowComparison(explicitIds) {
+    let ids = explicitIds && explicitIds.length ? [...explicitIds] : [...state.compareIds];
+    if (ids.length < 2 && state.batch.length >= 2) {
+        ids = state.batch.slice(0, Math.min(3, state.batch.length)).map(c => c.id);
+        ids.forEach(id => state.compareIds.add(id));
+    }
+    if (ids.length < 2) {
+        showToast('Select at least 2 candidates to compare side by side.', true);
+        return;
+    }
+    try {
+        state.comparisonData = await api.compareCompositions(ids);
+        renderComparisonPanel();
+        if (els.comparisonPanel) els.comparisonPanel.classList.remove('hidden');
+        renderBatchBar();
+    } catch (err) {
+        showToast(err.message, true);
+    }
+}
+
+function renderComparisonPanel() {
+    if (!els.comparisonPanel || !els.compareGrid || !state.comparisonData) return;
+    const data = state.comparisonData;
+    const items = data.items || [];
+    if (items.length === 0) {
+        els.comparisonPanel.classList.add('hidden');
+        return;
+    }
+
+    if (data.keyDifferences && data.keyDifferences.length && els.compareDifferences) {
+        els.compareDifferences.innerHTML = `<strong>Key Differences Highlighted</strong><ul>${
+            data.keyDifferences.map(d => `<li>${escapeHtml(d)}</li>`).join('')
+        }</ul>`;
+        els.compareDifferences.classList.remove('hidden');
+    } else if (els.compareDifferences) {
+        els.compareDifferences.classList.add('hidden');
+    }
+
+    if (data.closelyRelatedPairs && data.closelyRelatedPairs.length && els.compareSimilarWarn) {
+        els.compareSimilarWarn.textContent = `Very Similar Candidates: ${data.closelyRelatedPairs.join(' • ')}`;
+        els.compareSimilarWarn.classList.remove('hidden');
+    } else if (els.compareSimilarWarn) {
+        els.compareSimilarWarn.classList.add('hidden');
+    }
+
+    els.compareGrid.innerHTML = '';
+    items.forEach(item => {
+        const card = document.createElement('div');
+        card.className = `compare-card ${item.selected ? 'is-selected' : ''}`;
+        card.dataset.compId = String(item.id);
+        const isActive = state.activeComp && state.activeComp.id === item.id;
+        const playTxt = (isActive && audio.state === 'PLAYING') ? '❚❚ Pause'
+            : ((isActive && audio.state === 'PAUSED') ? '▶ Resume' : '▶ Audition');
+
+        const chordHtml = (item.chordLabels || []).slice(0, 8).map(c =>
+            `<span class="theory-pill">${escapeHtml(c.split(' ')[0])}</span>`
+        ).join('') + (item.chordLabels && item.chordLabels.length > 8 ? `<span class="muted small">+${item.chordLabels.length - 8} more</span>` : '');
+
+        const motifHtml = (item.motifContourTokens || []).map(t =>
+            `<span class="theory-pill">${escapeHtml(t)}</span>`
+        ).join('');
+
+        const tracksHtml = (item.tracks || []).map(tr => `
+            <div class="track-chip-item ${tr.enabled ? '' : 'off'}">
+                <span class="mixer-title"><i class="dot dot-${tr.trackId}"></i>${escapeHtml(tr.displayName)}</span>
+                <span class="muted">${escapeHtml(tr.roleSummary)}</span>
+            </div>
+        `).join('');
+
+        const secHtml = (item.sections || []).map(sec => `
+            <div class="sec-mini-cell">
+                <div><strong>${escapeHtml(sec.sectionName)}</strong></div>
+                <div class="muted">${escapeHtml(sec.dynamicMarking || '')}</div>
+                <div class="sec-energy-bar"><div class="sec-energy-fill" style="width:${Math.max(5, Math.min(100, sec.targetEnergy || 40))}%"></div></div>
+            </div>
+        `).join('');
+
+        card.innerHTML = `
+            <div class="compare-card-header">
+                <div>
+                    <div class="compare-card-title">${escapeHtml(item.title)}</div>
+                    <div class="muted small mono-val">${escapeHtml(item.mood)} &bull; ${escapeHtml(item.scaleDisplay)} &bull; ${item.bpm} BPM &bull; ${item.bars}b</div>
+                </div>
+                <button type="button" class="btn btn-ghost btn-xs fav-btn ${item.favourite ? 'active' : ''}">${item.favourite ? '★' : '☆'}</button>
+            </div>
+            <div class="compare-badges-row">
+                <span class="variation-badge">${escapeHtml(item.archetypeDisplay)}</span>
+                ${item.variationLabel ? `<span class="variation-badge">${escapeHtml(item.variationLabel)}</span>` : ''}
+                ${item.selected ? '<span class="selected-badge">&#10003; Preferred</span>' : ''}
+            </div>
+            <p class="muted small" style="margin:0">${escapeHtml(item.variationSummary || '')}</p>
+            <div>
+                <div class="compare-section-label">Chord Progression</div>
+                <div class="pill-strip">${chordHtml}</div>
+            </div>
+            <div>
+                <div class="compare-section-label">Motif &amp; Contour</div>
+                <div class="pill-strip">${motifHtml || '<span class="muted small">Free melody</span>'}</div>
+            </div>
+            <div>
+                <div class="compare-section-label">5-Track Roles</div>
+                <div class="track-chip-row">${tracksHtml}</div>
+            </div>
+            <div>
+                <div class="compare-section-label">Section Dynamics Arc</div>
+                <div class="section-bars-mini">${secHtml}</div>
+            </div>
+            <div class="batch-item-actions" style="margin-top:auto">
+                <button type="button" class="btn btn-primary btn-xs btn-cmp-play">${playTxt}</button>
+                <button type="button" class="btn btn-secondary btn-xs btn-cmp-inspect">Inspect</button>
+                <button type="button" class="btn btn-secondary btn-xs select-btn ${item.selected ? 'active' : ''}">${item.selected ? '✓ Selected' : 'Select'}</button>
+                <button type="button" class="btn btn-ghost btn-xs btn-cmp-refine">Refine</button>
+            </div>
+        `;
+
+        const findCompObj = () => state.batch.find(c => c.id === item.id) || api.getComposition(item.id);
+        card.querySelector('.btn-cmp-play').addEventListener('click', async () => {
+            const target = await findCompObj();
+            switchCandidatePlayback(target);
+        });
+        card.querySelector('.btn-cmp-inspect').addEventListener('click', async () => {
+            const target = await findCompObj();
+            selectComposition(target);
+        });
+        card.querySelector('.fav-btn').addEventListener('click', () => handleToggleFavourite(item));
+        card.querySelector('.select-btn').addEventListener('click', () => handleTogglePreferred(item));
+        card.querySelector('.btn-cmp-refine').addEventListener('click', async () => {
+            const target = await findCompObj();
+            openRefineModal(target);
+        });
+        els.compareGrid.appendChild(card);
+    });
+}
+
+function openRefineModal(comp) {
+    if (!comp || !els.refineModal) return;
+    if (!state.user) {
+        openAuthModal('login');
+        return;
+    }
+    state.refineTargetComp = comp;
+    showErrorBox(els.refineError, '');
+    if (els.refineParentLabel) {
+        els.refineParentLabel.textContent = `Creating new variation(s) from "${comp.title}" (${comp.stem}) — original stays saved.`;
+    }
+    if (els.refineTitle) els.refineTitle.value = '';
+    if (els.refineNote) els.refineNote.value = '';
+    if (els.refineEnergy) {
+        els.refineEnergy.value = '0';
+        els.refineEnergyVal.textContent = '0';
+    }
+    if (els.refineTempo) {
+        els.refineTempo.value = '0';
+        els.refineTempoVal.textContent = '0 BPM';
+    }
+    if (els.refineCount) els.refineCount.value = '2';
+    if (els.refineStrings) els.refineStrings.checked = Boolean(comp.addStrings);
+    if (els.refineCello) els.refineCello.checked = Boolean(comp.addCello);
+    if (els.refinePads) els.refinePads.checked = Boolean(comp.addPads);
+    if (els.refineBass) els.refineBass.checked = Boolean(comp.addBass);
+    els.refineModal.classList.remove('hidden');
+}
+
+function closeRefineModal() {
+    if (els.refineModal) els.refineModal.classList.add('hidden');
+    state.refineTargetComp = null;
+}
+
+function collectMixerPayload() {
+    const out = {};
+    for (const t of TRACK_META) {
+        const s = audio.trackSettings[t.id] || { muted: false, solo: false, volumeDb: -4 };
+        out[t.id] = {
+            muted: Boolean(s.muted),
+            solo: Boolean(s.solo),
+            volumeDb: Number(s.volumeDb)
+        };
+    }
+    return out;
+}
+
+function collectAudioEffectsPayload() {
+    const reverbPct = Number(els.inputFxReverb ? els.inputFxReverb.value : 32);
+    const roomPct = Number(els.inputFxRoom ? els.inputFxRoom.value : 76);
+    const masterGainDb = Number(els.inputFxGain ? els.inputFxGain.value : 0);
+    return {
+        reverbWet: reverbPct / 100.0,
+        roomSize: roomPct / 100.0,
+        stereoWidth: 1.08,
+        masterGainDb,
+        mp3BitrateKbps: 192
+    };
+}
+
+function resetAudioRenderUI() {
+    if (state.renderedAudioObjectUrl) {
+        URL.revokeObjectURL(state.renderedAudioObjectUrl);
+        state.renderedAudioObjectUrl = null;
+    }
+    if (els.audioRenderedPreview) els.audioRenderedPreview.classList.add('hidden');
+    if (els.audioRenderedPlayer) {
+        els.audioRenderedPlayer.pause();
+        els.audioRenderedPlayer.removeAttribute('src');
+    }
+    if (els.audioRenderProgress) els.audioRenderProgress.classList.add('hidden');
+    if (els.audioRenderError) showErrorBox(els.audioRenderError, '');
+}
+
+async function renderAndDownloadAudio(format) {
+    if (!state.activeComp) return;
+    if (!state.user) {
+        openAuthModal('login');
+        showToast('Please sign in to render and download audio.', true);
+        return;
+    }
+
+    const comp = state.activeComp;
+    showErrorBox(els.audioRenderError, '');
+    els.audioRenderProgress.classList.remove('hidden');
+    els.audioRenderStage.textContent = `Starting ${format} render...`;
+    els.audioRenderPct.textContent = '0%';
+    els.audioRenderFill.style.width = '0%';
+    els.btnExportWav.disabled = true;
+    els.btnExportMp3.disabled = true;
+
+    try {
+        const job = await api.startAudioJob(comp.id, {
+            format,
+            mixer: collectMixerPayload(),
+            effects: collectAudioEffectsPayload()
+        });
+
+        let status = job;
+        while (status.status === 'QUEUED' || status.status === 'RUNNING') {
+            els.audioRenderStage.textContent = status.stage || 'Rendering...';
+            const pct = Math.max(0, Math.min(100, status.percent || 0));
+            els.audioRenderPct.textContent = `${pct}%`;
+            els.audioRenderFill.style.width = `${pct}%`;
+            await new Promise(resolve => setTimeout(resolve, 200));
+            status = await api.getAudioJob(job.jobId);
+        }
+
+        if (status.status !== 'COMPLETED') {
+            throw new Error(status.error || 'Audio render failed.');
+        }
+
+        els.audioRenderStage.textContent = `${status.stage} (${status.renderTimeMs} ms)`;
+        els.audioRenderPct.textContent = '100%';
+        els.audioRenderFill.style.width = '100%';
+
+        const fallbackExt = format.toLowerCase();
+        const { blob, filename } = await api.fetchBlob(
+            `/api/audio/jobs/${job.jobId}/download`,
+            `${comp.stem}.${fallbackExt}`
+        );
+
+        if (state.renderedAudioObjectUrl) {
+            URL.revokeObjectURL(state.renderedAudioObjectUrl);
+        }
+        const objUrl = URL.createObjectURL(blob);
+        state.renderedAudioObjectUrl = objUrl;
+
+        els.audioRenderedPlayer.src = objUrl;
+        const kb = (blob.size / 1024).toFixed(1);
+        els.audioRenderedLabel.textContent = `${filename} (${kb} KB • ${status.usedSoundFont ? 'SoundFont' : 'Synth'})`;
+        els.audioRenderedPreview.classList.remove('hidden');
+
+        const a = document.createElement('a');
+        a.href = objUrl;
+        a.download = filename;
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+
+        showToast(`Rendered ${filename} in ${status.renderTimeMs} ms`);
+    } catch (err) {
+        if (err.status === 401) openAuthModal('login');
+        showErrorBox(els.audioRenderError, err.message);
+        showToast(err.message, true);
+    } finally {
+        els.btnExportWav.disabled = false;
+        els.btnExportMp3.disabled = false;
+    }
 }
 
 function selectComposition(comp) {
     state.activeComp = comp;
     state.activeNotesNow = [];
     state.currentTimeSec = 0;
+    resetAudioRenderUI();
 
     els.emptyStage.classList.add('hidden');
     els.activeStage.classList.remove('hidden');
 
     renderBatchBar();
+    renderCueHeaderState();
 
-    els.cueTitle.textContent = comp.title;
-    els.cueMoodBadge.textContent = comp.mood;
     els.statBpm.textContent = `${comp.bpm} BPM`;
     els.statBars.textContent = `${comp.bars} Bars (4/4)`;
     els.statDuration.textContent = `${comp.durationSeconds.toFixed(1)}s`;
@@ -403,6 +981,43 @@ function selectComposition(comp) {
 
     audio.loadComposition(comp);
     drawPianoRoll();
+}
+
+function renderCueHeaderState() {
+    const comp = state.activeComp;
+    if (!comp) return;
+    els.cueTitle.textContent = comp.title;
+    els.cueMoodBadge.textContent = comp.mood;
+    if (els.cueScaleBadge) {
+        const scaleText = comp.arrangement?.tonicNoteName
+            ? `${comp.arrangement.tonicNoteName} ${comp.arrangement.scaleName || ''}`.trim()
+            : '';
+        els.cueScaleBadge.textContent = scaleText;
+        els.cueScaleBadge.classList.toggle('hidden', !scaleText);
+    }
+    if (els.cueVariationLabel) {
+        const vl = comp.variationLabel || comp.arrangement?.variationLabel || '';
+        els.cueVariationLabel.textContent = vl;
+        els.cueVariationLabel.classList.toggle('hidden', !vl);
+    }
+    if (els.cueSelectedBadge) {
+        els.cueSelectedBadge.classList.toggle('hidden', !comp.selected);
+    }
+    if (els.cueParentBadge) {
+        const hasParent = Boolean(comp.parentCompositionId);
+        els.cueParentBadge.textContent = comp.refinementNote ? `↳ ${comp.refinementNote}` : '↳ Refined';
+        els.cueParentBadge.classList.toggle('hidden', !hasParent);
+    }
+    if (els.btnCueFavourite) {
+        els.btnCueFavourite.textContent = comp.favourite ? '★ Favourited' : '☆ Favourite';
+        els.btnCueFavourite.classList.toggle('fav-btn', true);
+        els.btnCueFavourite.classList.toggle('active', Boolean(comp.favourite));
+    }
+    if (els.btnCueSelect) {
+        els.btnCueSelect.textContent = comp.selected ? '✓ Preferred' : '✓ Select Preferred';
+        els.btnCueSelect.classList.toggle('select-btn', true);
+        els.btnCueSelect.classList.toggle('active', Boolean(comp.selected));
+    }
 }
 
 function renderTheory(comp) {
@@ -620,7 +1235,7 @@ function drawPianoRoll() {
             state.currentTimeSec <= (n.startSeconds + n.durationSeconds);
 
         ctx.globalAlpha = n.track === 'pad' ? 0.55 : (n.track === 'piano' ? 0.95 : 0.8);
-        ctx.fillStyle = colorMap[n.track] || '#f0b354';
+        ctx.fillStyle = colorMap[n.track] || '#29AED2';
         ctx.fillRect(x, y, w, noteH);
 
         if (isActive) {
@@ -639,7 +1254,7 @@ function drawPianoRoll() {
     const duration = arr.durationSeconds || 1;
     const progress = Math.max(0, Math.min(1, state.currentTimeSec / duration));
     const playheadX = padLeft + progress * plotW;
-    ctx.strokeStyle = '#f0b354';
+    ctx.strokeStyle = '#29AED2';
     ctx.lineWidth = 2;
     ctx.beginPath();
     ctx.moveTo(playheadX, padTop);
@@ -710,7 +1325,7 @@ function handlePlaybackTick(currentSec, totalSec, activeNotes) {
 async function refreshHistory() {
     if (!state.user) return;
     try {
-        state.history = await api.getHistory();
+        state.history = await api.getHistory(state.historyFilterMode);
         els.historyCountBadge.textContent = String(state.history.length);
         renderHistoryList();
     } catch (err) {
@@ -721,10 +1336,13 @@ async function refreshHistory() {
 function renderHistoryList() {
     const q = els.historySearch.value.trim().toLowerCase();
     const filtered = state.history.filter(item => {
+        if (state.historyFilterMode === 'FAVOURITES' && !item.favourite) return false;
+        if (state.historyFilterMode === 'SELECTED' && !item.selected) return false;
         if (!q) return true;
         return item.title.toLowerCase().includes(q)
             || item.mood.toLowerCase().includes(q)
-            || item.stem.toLowerCase().includes(q);
+            || item.stem.toLowerCase().includes(q)
+            || (item.variationLabel && item.variationLabel.toLowerCase().includes(q));
     });
 
     els.historyList.innerHTML = '';
@@ -735,17 +1353,25 @@ function renderHistoryList() {
 
     filtered.forEach(item => {
         const card = document.createElement('div');
-        card.className = 'history-card';
+        card.className = `history-card ${item.selected ? 'is-selected' : ''} ${item.favourite ? 'is-favourite' : ''}`;
         const dateStr = new Date(item.createdAt).toLocaleString();
         card.innerHTML = `
             <div class="history-card-top">
                 <strong>${escapeHtml(item.title)}</strong>
                 <span class="mood-badge">${item.mood}</span>
             </div>
+            <div class="compare-badges-row">
+                ${item.selected ? '<span class="selected-badge">&#10003; Preferred</span>' : ''}
+                ${item.variationLabel ? `<span class="variation-badge">${escapeHtml(item.variationLabel)}</span>` : ''}
+                ${item.parentCompositionId ? '<span class="refined-badge">&#8627; Refined</span>' : ''}
+            </div>
             <div class="muted small mono-val">${item.bpm} BPM &bull; ${item.bars} bars &bull; ${item.durationSeconds.toFixed(1)}s</div>
             <div class="muted small">${dateStr}</div>
             <div class="history-card-actions">
                 <button type="button" class="btn btn-primary btn-xs btn-load">Load</button>
+                <button type="button" class="btn btn-ghost btn-xs fav-btn ${item.favourite ? 'active' : ''}" title="Toggle Favourite">${item.favourite ? '★' : '☆'}</button>
+                <button type="button" class="btn btn-secondary btn-xs select-btn ${item.selected ? 'active' : ''}" title="Mark Preferred">${item.selected ? '✓ Selected' : 'Select'}</button>
+                <button type="button" class="btn btn-secondary btn-xs btn-refine-hist">Refine</button>
                 <button type="button" class="btn btn-secondary btn-xs btn-midi">.mid</button>
                 <button type="button" class="btn btn-secondary btn-xs btn-xml">.musicxml</button>
                 <button type="button" class="btn btn-danger btn-xs btn-del">Delete</button>
@@ -758,9 +1384,23 @@ function renderHistoryList() {
                 state.batch = [detail];
                 state.batchRequested = 1;
                 state.batchExhausted = false;
+                state.compareIds = new Set([detail.id]);
+                if (els.comparisonPanel) els.comparisonPanel.classList.add('hidden');
                 if (els.batchFilter) els.batchFilter.value = '';
                 selectComposition(detail);
                 closeHistoryDrawer();
+            } catch (err) {
+                showToast(err.message, true);
+            }
+        });
+
+        card.querySelector('.fav-btn').addEventListener('click', () => handleToggleFavourite(item));
+        card.querySelector('.select-btn').addEventListener('click', () => handleTogglePreferred(item));
+        card.querySelector('.btn-refine-hist').addEventListener('click', async () => {
+            try {
+                const detail = await api.getComposition(item.id);
+                closeHistoryDrawer();
+                openRefineModal(detail);
             } catch (err) {
                 showToast(err.message, true);
             }
@@ -793,11 +1433,13 @@ function renderHistoryList() {
 function openHistoryDrawer() {
     refreshHistory();
     els.historyDrawer.classList.remove('hidden');
+    els.historyDrawer.setAttribute('aria-hidden', 'false');
     els.drawerBackdrop.classList.remove('hidden');
 }
 
 function closeHistoryDrawer() {
     els.historyDrawer.classList.add('hidden');
+    els.historyDrawer.setAttribute('aria-hidden', 'true');
     els.drawerBackdrop.classList.add('hidden');
 }
 
@@ -818,17 +1460,180 @@ function updateGenerationProgress(current, requested, suffix = '') {
     els.generationProgressFill.style.width = `${pct}%`;
 }
 
+function renderDirectorPlans() {
+    if (!els.directorPlansList) return;
+    if (!state.directorPlans || state.directorPlans.length === 0) {
+        els.directorPlansList.classList.add('hidden');
+        els.directorPlansList.innerHTML = '';
+        return;
+    }
+    els.directorPlansList.classList.remove('hidden');
+    els.directorPlansList.innerHTML = '';
+
+    state.directorPlans.forEach((plan) => {
+        const isApplied = state.appliedDirectorPlan &&
+            state.appliedDirectorPlan.interpretationId === plan.interpretationId;
+        const card = document.createElement('div');
+        card.className = `director-card ${isApplied ? 'active' : ''}`;
+        const scaleLabel = plan.harmony ? `${plan.harmony.tonicNote} ${plan.harmony.scaleName}` : '';
+        card.innerHTML = `
+            <div class="director-card-top">
+                <span class="director-card-title">${escapeHtml(plan.interpretationTitle)}</span>
+                <span class="mood-badge">${escapeHtml(plan.mood)}</span>
+            </div>
+            <div class="director-card-meta">${plan.bpm} BPM &bull; ${plan.bars} bars &bull; ${escapeHtml(scaleLabel)} &bull; ${escapeHtml(plan.dynamicsSummary || '')}</div>
+            <div class="director-card-arc">${escapeHtml(plan.emotionalArc || plan.narrativeSummary || '')}</div>
+            <div class="director-card-actions">
+                <button type="button" class="btn ${isApplied ? 'btn-primary' : 'btn-secondary'} btn-xs btn-apply-plan">
+                    ${isApplied ? 'Applied to Controls' : 'Apply to Controls'}
+                </button>
+            </div>
+        `;
+        card.querySelector('.btn-apply-plan').addEventListener('click', () => applyDirectorPlan(plan));
+        els.directorPlansList.appendChild(card);
+    });
+}
+
+function applyDirectorPlan(plan) {
+    state.appliedDirectorPlan = plan;
+
+    els.inputNotes.value = plan.notes;
+    validateNotesLive();
+
+    els.inputBpm.value = String(plan.bpm);
+    els.inputBpmRange.value = String(plan.bpm);
+    els.bpmReadout.textContent = String(plan.bpm);
+
+    els.inputBars.value = String(plan.bars);
+
+    els.inputMood.value = plan.mood;
+    document.querySelectorAll('#mood-selector .mood-btn').forEach(b => {
+        b.classList.toggle('active', b.dataset.mood === plan.mood);
+    });
+
+    els.inputMotifEnabled.checked = Boolean(plan.motifEnabled);
+    els.inputMotifLength.value = String(plan.motifLength);
+    els.inputMotifVariation.value = String(plan.motifVariation);
+    els.motifOptions.style.opacity = plan.motifEnabled ? '1' : '0.45';
+    els.inputMotifLength.disabled = !plan.motifEnabled;
+    els.inputMotifVariation.disabled = !plan.motifEnabled;
+
+    if (plan.instrumentation) {
+        els.inputAddStrings.checked = Boolean(plan.instrumentation.strings);
+        els.inputAddCello.checked = Boolean(plan.instrumentation.cello);
+        els.inputAddPads.checked = Boolean(plan.instrumentation.pads);
+        els.inputAddBass.checked = Boolean(plan.instrumentation.bass);
+    }
+
+    if (!els.inputTitle.value.trim()) {
+        els.inputTitle.value = plan.interpretationTitle;
+    }
+
+    renderDirectorPlans();
+    showToast(`Applied "${plan.interpretationTitle}" (${plan.harmony?.tonicNote || ''} ${plan.harmony?.scaleName || ''}, ${plan.bpm} BPM).`);
+}
+
 // ---------------- EVENT WIRING ----------------
 
+function insertIntoNotesInput({ noteToken, accidentalSuffix }) {
+    const input = els.inputNotes;
+    if (!input) return;
+    if (accidentalSuffix) {
+        const start = input.selectionStart ?? input.value.length;
+        const end = input.selectionEnd ?? start;
+        input.value = input.value.slice(0, start) + accidentalSuffix + input.value.slice(end);
+        const caret = start + accidentalSuffix.length;
+        input.focus();
+        input.setSelectionRange(caret, caret);
+    } else if (noteToken) {
+        const trimmed = input.value.trim();
+        const tokens = trimmed ? trimmed.split(/[\s,]+/) : [];
+        if (tokens.length < 12) {
+            input.value = trimmed ? `${trimmed} ${noteToken}` : noteToken;
+        } else {
+            tokens[tokens.length - 1] = noteToken;
+            input.value = tokens.join(' ');
+        }
+        input.focus();
+    }
+    if (els.selectMusicalKey) els.selectMusicalKey.value = '';
+    validateNotesLive();
+}
+
 function wireEvents() {
-    els.inputNotes.addEventListener('input', validateNotesLive);
+    els.inputNotes.addEventListener('input', () => {
+        if (els.selectMusicalKey) els.selectMusicalKey.value = '';
+        validateNotesLive();
+    });
+    if (els.selectMusicalKey && els.selectMusicalScale) {
+        const applyKeyScaleSelection = () => {
+            const key = els.selectMusicalKey.value;
+            if (!key) return;
+            const pool = buildScalePool(key, els.selectMusicalScale.value);
+            if (pool) {
+                els.inputNotes.value = pool;
+                validateNotesLive();
+            }
+        };
+        els.selectMusicalKey.addEventListener('change', applyKeyScaleSelection);
+        els.selectMusicalScale.addEventListener('change', applyKeyScaleSelection);
+    }
+    document.querySelectorAll('#accidental-pad .acc-btn').forEach(btn => {
+        btn.addEventListener('click', () => {
+            insertIntoNotesInput({
+                noteToken: btn.dataset.insert || '',
+                accidentalSuffix: btn.dataset.suffix || ''
+            });
+        });
+    });
     if (els.batchFilter) {
         els.batchFilter.addEventListener('input', renderBatchBar);
+    }
+    if (els.btnDirectorPlan) {
+        els.btnDirectorPlan.addEventListener('click', async () => {
+            showErrorBox(els.directorError, '');
+            if (!state.user) {
+                openAuthModal('login');
+                showToast('Please sign in first to use the AI Creative Director.');
+                return;
+            }
+            const scene = els.inputScene.value.trim();
+            if (!scene) {
+                showErrorBox(els.directorError, 'Please describe a cinematic scene first.');
+                return;
+            }
+            els.btnDirectorPlan.disabled = true;
+            els.btnDirectorPlan.textContent = 'Planning...';
+            try {
+                const res = await api.planScene({
+                    sceneDescription: scene,
+                    interpretationCount: Number(els.inputInterpretations.value || 3)
+                });
+                state.directorPlans = res.interpretations || [];
+                state.appliedDirectorPlan = null;
+                renderDirectorPlans();
+                if (state.directorPlans.length > 0) {
+                    applyDirectorPlan(state.directorPlans[0]);
+                }
+            } catch (err) {
+                if (err.status === 401) openAuthModal('login');
+                showErrorBox(els.directorError, err.message);
+            } finally {
+                els.btnDirectorPlan.disabled = false;
+                els.btnDirectorPlan.textContent = 'Plan Scene Direction';
+            }
+        });
     }
 
     document.querySelectorAll('#note-presets .chip').forEach(btn => {
         btn.addEventListener('click', () => {
             els.inputNotes.value = btn.dataset.notes;
+            if (els.selectMusicalKey && els.selectMusicalScale) {
+                els.selectMusicalKey.value = btn.dataset.key || '';
+                if (btn.dataset.scale) {
+                    els.selectMusicalScale.value = btn.dataset.scale;
+                }
+            }
             validateNotesLive();
         });
     });
@@ -877,6 +1682,8 @@ function wireEvents() {
             return;
         }
 
+        const sceneText = els.inputScene ? els.inputScene.value.trim() : '';
+        const applied = state.appliedDirectorPlan;
         const payload = {
             title: els.inputTitle.value.trim() || null,
             notes: els.inputNotes.value.trim(),
@@ -890,7 +1697,22 @@ function wireEvents() {
             addStrings: els.inputAddStrings.checked,
             addCello: els.inputAddCello.checked,
             addPads: els.inputAddPads.checked,
-            addBass: els.inputAddBass.checked
+            addBass: els.inputAddBass.checked,
+            sceneDescription: sceneText || null,
+            directorInterpretation: applied ? applied.interpretationTitle : null,
+            emotionalArc: applied ? applied.emotionalArc : null,
+            dynamicsSummary: applied ? applied.dynamicsSummary : null,
+            archetype: applied ? (applied.suggestedArchetype || null) : null,
+            sectionHints: applied && Array.isArray(applied.sections)
+                ? applied.sections.map(s => ({
+                    sectionName: s.sectionName,
+                    startBar: s.startBar,
+                    endBar: s.endBar,
+                    targetEnergy: s.targetEnergy,
+                    dynamicMarking: s.dynamicMarking
+                }))
+                : null,
+            directive: applied && applied.directive ? applied.directive : null
         };
 
         els.btnGenerate.disabled = true;
@@ -913,14 +1735,23 @@ function wireEvents() {
             }
             if (res.compositions && res.compositions.length > 0) {
                 state.batch = res.compositions;
+                state.batchFilterMode = 'ALL';
                 state.batchRequested = res.requested;
                 state.batchExhausted = Boolean(res.exhausted);
+                state.batchSimilaritySummary = res.similaritySummary || null;
+                state.batchCloseWarnings = res.closeSimilarityWarnings || [];
+                state.compareIds = new Set(res.compositions.slice(0, Math.min(3, res.compositions.length)).map(c => c.id));
                 if (els.batchFilter) els.batchFilter.value = '';
                 selectComposition(res.compositions[0]);
+                if (res.compositions.length >= 2) {
+                    await loadAndShowComparison([...state.compareIds]);
+                } else if (els.comparisonPanel) {
+                    els.comparisonPanel.classList.add('hidden');
+                }
                 await refreshHistory();
                 const countSummary = res.created < res.requested
                     ? `Generated ${res.created}/${res.requested} unique compositions (target could not be fully reached).`
-                    : `Generated ${res.created}/${res.requested} unique composition${res.created > 1 ? 's' : ''} and saved to MySQL.`;
+                    : `Generated ${res.created}/${res.requested} unique composition${res.created > 1 ? 's' : ''} and saved to database.`;
                 showToast(countSummary, Boolean(res.exhausted));
             } else {
                 showErrorBox(els.formError, res.warning || 'No unseen sequences could be generated with these constraints.');
@@ -936,8 +1767,110 @@ function wireEvents() {
         }
     });
 
+    // Phase 6.3 Selection, Comparison & Refinement controls
+    if (els.btnCueFavourite) {
+        els.btnCueFavourite.addEventListener('click', () => handleToggleFavourite(state.activeComp));
+    }
+    if (els.btnCueSelect) {
+        els.btnCueSelect.addEventListener('click', () => handleTogglePreferred(state.activeComp));
+    }
+    if (els.btnCueRefine) {
+        els.btnCueRefine.addEventListener('click', () => openRefineModal(state.activeComp));
+    }
+    if (els.btnCompareSelected) {
+        els.btnCompareSelected.addEventListener('click', () => loadAndShowComparison());
+    }
+    if (els.btnCloseCompare && els.comparisonPanel) {
+        els.btnCloseCompare.addEventListener('click', () => els.comparisonPanel.classList.add('hidden'));
+    }
+    if (els.batchQuickTabs) {
+        els.batchQuickTabs.querySelectorAll('.batch-tab').forEach(tab => {
+            tab.addEventListener('click', () => {
+                els.batchQuickTabs.querySelectorAll('.batch-tab').forEach(t => t.classList.remove('active'));
+                tab.classList.add('active');
+                state.batchFilterMode = tab.dataset.batchFilter || 'ALL';
+                renderBatchBar();
+            });
+        });
+    }
+    if (els.historyFilterTabs) {
+        els.historyFilterTabs.querySelectorAll('.history-tab').forEach(tab => {
+            tab.addEventListener('click', () => {
+                els.historyFilterTabs.querySelectorAll('.history-tab').forEach(t => t.classList.remove('active'));
+                tab.classList.add('active');
+                state.historyFilterMode = tab.dataset.historyFilter || 'ALL';
+                refreshHistory();
+            });
+        });
+    }
+    if (els.btnCloseRefine) els.btnCloseRefine.addEventListener('click', closeRefineModal);
+    if (els.btnCancelRefine) els.btnCancelRefine.addEventListener('click', closeRefineModal);
+    document.querySelectorAll('#refine-preset-grid .refine-preset-btn').forEach(btn => {
+        btn.addEventListener('click', () => {
+            document.querySelectorAll('#refine-preset-grid .refine-preset-btn').forEach(b => b.classList.remove('active'));
+            btn.classList.add('active');
+            if (els.refinePreset) els.refinePreset.value = btn.dataset.preset;
+        });
+    });
+    if (els.refineEnergy) {
+        els.refineEnergy.addEventListener('input', () => {
+            const v = Number(els.refineEnergy.value);
+            els.refineEnergyVal.textContent = v > 0 ? `+${v}` : String(v);
+        });
+    }
+    if (els.refineTempo) {
+        els.refineTempo.addEventListener('input', () => {
+            const v = Number(els.refineTempo.value);
+            els.refineTempoVal.textContent = v > 0 ? `+${v} BPM` : `${v} BPM`;
+        });
+    }
+    if (els.refineForm) {
+        els.refineForm.addEventListener('submit', async (e) => {
+            e.preventDefault();
+            if (!state.refineTargetComp) return;
+            showErrorBox(els.refineError, '');
+            const parentComp = state.refineTargetComp;
+            els.btnSubmitRefine.disabled = true;
+            els.btnSubmitRefine.textContent = 'Generating...';
+            try {
+                const payload = {
+                    title: els.refineTitle.value.trim() || null,
+                    preset: els.refinePreset.value || 'SUBTLE_VARIATION',
+                    energyAdjustment: Number(els.refineEnergy.value || 0),
+                    tempoAdjustmentBpm: Number(els.refineTempo.value || 0),
+                    addStrings: els.refineStrings.checked,
+                    addCello: els.refineCello.checked,
+                    addPads: els.refinePads.checked,
+                    addBass: els.refineBass.checked,
+                    count: Number(els.refineCount.value || 1),
+                    refinementNote: els.refineNote.value.trim() || null
+                };
+                const res = await api.refineComposition(parentComp.id, payload);
+                if (res.compositions && res.compositions.length > 0) {
+                    const existingFiltered = state.batch.filter(b => b.id !== parentComp.id);
+                    state.batch = [...res.compositions, parentComp, ...existingFiltered];
+                    state.batchRequested = state.batch.length;
+                    state.compareIds = new Set([res.compositions[0].id, parentComp.id]);
+                    closeRefineModal();
+                    selectComposition(res.compositions[0]);
+                    await loadAndShowComparison([res.compositions[0].id, parentComp.id]);
+                    await refreshHistory();
+                    showToast(`Created ${res.compositions.length} refined variation(s); original "${parentComp.title}" preserved.`);
+                } else {
+                    showErrorBox(els.refineError, res.warning || 'Could not generate a distinct refinement.');
+                }
+            } catch (err) {
+                showErrorBox(els.refineError, err.message);
+            } finally {
+                els.btnSubmitRefine.disabled = false;
+                els.btnSubmitRefine.textContent = 'Generate Refined Variation(s)';
+            }
+        });
+    }
+
     // Transport Controls
     els.btnPlay.addEventListener('click', () => {
+        stopRenderedHtmlPreview();
         audio.play().catch(err => showToast(err.message, true));
     });
     els.btnPause.addEventListener('click', () => audio.pause());
@@ -966,6 +1899,25 @@ function wireEvents() {
         api.downloadFile(`/api/compositions/${state.activeComp.id}/musicxml`, `${state.activeComp.stem}.musicxml`)
             .catch(err => showToast(err.message, true));
     });
+
+    els.btnExportWav.addEventListener('click', () => renderAndDownloadAudio('WAV'));
+    els.btnExportMp3.addEventListener('click', () => renderAndDownloadAudio('MP3'));
+
+    if (els.inputFxReverb) {
+        els.inputFxReverb.addEventListener('input', () => {
+            els.fxReverbVal.textContent = `${els.inputFxReverb.value}%`;
+        });
+    }
+    if (els.inputFxRoom) {
+        els.inputFxRoom.addEventListener('input', () => {
+            els.fxRoomVal.textContent = `${els.inputFxRoom.value}%`;
+        });
+    }
+    if (els.inputFxGain) {
+        els.inputFxGain.addEventListener('input', () => {
+            els.fxGainVal.textContent = `${els.inputFxGain.value} dB`;
+        });
+    }
 
     // Table filters
     els.filterTrack.addEventListener('change', () => {

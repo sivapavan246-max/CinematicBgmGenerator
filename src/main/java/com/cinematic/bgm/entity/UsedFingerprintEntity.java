@@ -14,7 +14,7 @@ public class UsedFingerprintEntity {
     @Column(name = "fingerprint_hash", nullable = false, unique = true, length = 64)
     private String fingerprintHash;
 
-    @Column(nullable = false, columnDefinition = "TEXT")
+    @Column(nullable = false, length = 65535, columnDefinition = "TEXT")
     private String fingerprint;
 
     @Column(name = "created_at", nullable = false, updatable = false)

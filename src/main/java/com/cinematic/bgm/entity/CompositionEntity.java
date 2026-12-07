@@ -5,7 +5,8 @@ import java.time.Instant;
 
 @Entity
 @Table(name = "compositions", indexes = {
-    @Index(name = "idx_comp_user_created", columnList = "user_id, created_at")
+    @Index(name = "idx_comp_user_created", columnList = "user_id, created_at"),
+    @Index(name = "idx_comp_user_batch", columnList = "user_id, batch_id")
 })
 public class CompositionEntity {
 
@@ -26,7 +27,7 @@ public class CompositionEntity {
     @Column(name = "fingerprint_hash", nullable = false, length = 64)
     private String fingerprintHash;
 
-    @Column(nullable = false, columnDefinition = "TEXT")
+    @Column(nullable = false, length = 65535, columnDefinition = "TEXT")
     private String fingerprint;
 
     @Column(name = "notes_input", nullable = false, length = 120)
@@ -69,16 +70,40 @@ public class CompositionEntity {
     private double durationSeconds;
 
     @Lob
-    @Column(name = "arrangement_json", nullable = false, columnDefinition = "LONGTEXT")
+    @Column(name = "arrangement_json", nullable = false, length = Integer.MAX_VALUE, columnDefinition = "LONGTEXT")
     private String arrangementJson;
 
     @Column(name = "created_at", nullable = false, updatable = false)
     private Instant createdAt;
 
+    @Column(name = "is_favourite")
+    private Boolean favourite = Boolean.FALSE;
+
+    @Column(name = "is_selected")
+    private Boolean selected = Boolean.FALSE;
+
+    @Column(name = "batch_id", length = 64)
+    private String batchId;
+
+    @Column(name = "variation_label", length = 120)
+    private String variationLabel;
+
+    @Column(name = "parent_composition_id")
+    private Long parentCompositionId;
+
+    @Column(name = "refinement_note", length = 240)
+    private String refinementNote;
+
     @PrePersist
     void onCreate() {
         if (createdAt == null) {
             createdAt = Instant.now();
+        }
+        if (favourite == null) {
+            favourite = Boolean.FALSE;
+        }
+        if (selected == null) {
+            selected = Boolean.FALSE;
         }
     }
 
@@ -144,4 +169,22 @@ public class CompositionEntity {
 
     public Instant getCreatedAt() { return createdAt; }
     public void setCreatedAt(Instant createdAt) { this.createdAt = createdAt; }
+
+    public boolean isFavourite() { return Boolean.TRUE.equals(favourite); }
+    public void setFavourite(boolean favourite) { this.favourite = favourite; }
+
+    public boolean isSelected() { return Boolean.TRUE.equals(selected); }
+    public void setSelected(boolean selected) { this.selected = selected; }
+
+    public String getBatchId() { return batchId; }
+    public void setBatchId(String batchId) { this.batchId = batchId; }
+
+    public String getVariationLabel() { return variationLabel; }
+    public void setVariationLabel(String variationLabel) { this.variationLabel = variationLabel; }
+
+    public Long getParentCompositionId() { return parentCompositionId; }
+    public void setParentCompositionId(Long parentCompositionId) { this.parentCompositionId = parentCompositionId; }
+
+    public String getRefinementNote() { return refinementNote; }
+    public void setRefinementNote(String refinementNote) { this.refinementNote = refinementNote; }
 }

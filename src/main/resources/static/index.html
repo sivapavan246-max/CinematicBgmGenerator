@@ -3,7 +3,7 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Cinematic BGM Note Generator</title>
+    <title>Darkwood Orchestral Engine</title>
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
     <link href="https://fonts.googleapis.com/css2?family=Cinzel:wght@500;700&family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet">
@@ -15,9 +15,12 @@
     <!-- Top Header -->
     <header class="topbar">
         <div class="brand">
-            <div class="brand-emblem" aria-hidden="true">♪</div>
-            <div>
-                <h1>Cinematic BGM Note Generator</h1>
+            <img src="/images/darkwood-logo.jpg" alt="Darkwood Orchestral Engine logo" class="brand-logo">
+            <div class="brand-text">
+                <h1 class="brand-title">
+                    <span class="brand-primary">Darkwood</span>
+                    <span class="brand-secondary">Orchestral Engine</span>
+                </h1>
                 <p class="subtitle">Multi-Track Orchestral Sketch Engine &bull; Tone.js Studio</p>
             </div>
         </div>
@@ -47,6 +50,33 @@
                 <span class="engine-tag">CinematicBGMEngine</span>
             </div>
 
+            <!-- Optional AI Creative Director -->
+            <div class="director-box" id="director-box">
+                <div class="label-row">
+                    <label for="input-scene">AI Creative Director <span class="muted">(optional scene brief)</span></label>
+                    <span id="director-provider-pill" class="validation-pill valid">Offline Rule AI</span>
+                </div>
+                <textarea id="input-scene" rows="2" maxlength="1000"
+                          placeholder="e.g., A lonely traveler walking through misty ruins at dusk, rising into hopeful dawn"></textarea>
+                <div class="director-controls-row">
+                    <div class="director-interp-wrap">
+                        <label for="input-interpretations" class="muted small">Plans</label>
+                        <select id="input-interpretations">
+                            <option value="2">2 Plans</option>
+                            <option value="3" selected>3 Plans</option>
+                            <option value="5">5 Plans</option>
+                        </select>
+                    </div>
+                    <button id="btn-director-plan" class="btn btn-secondary btn-sm" type="button">
+                        Plan Scene Direction
+                    </button>
+                </div>
+                <div id="director-error" class="alert alert-error hidden"></div>
+                <div id="director-plans-list" class="director-plans-list hidden"></div>
+            </div>
+
+            <div class="divider"></div>
+
             <form id="generate-form" novalidate>
                 <div class="form-group">
                     <label for="input-title">Cue Title <span class="muted">(optional)</span></label>
@@ -55,17 +85,76 @@
 
                 <div class="form-group">
                     <div class="label-row">
-                        <label for="input-notes">12 Note Pool</label>
+                        <label for="select-musical-key">Key &amp; Scale Builder</label>
+                        <span class="muted small">Auto-populates 12-note pool</span>
+                    </div>
+                    <div class="key-scale-row">
+                        <select id="select-musical-key" aria-label="Musical Key">
+                            <option value="">Custom Pool</option>
+                            <option value="C">C</option>
+                            <option value="C#">C#</option>
+                            <option value="D♭">D♭ (Db)</option>
+                            <option value="D">D</option>
+                            <option value="E♭">E♭ (Eb)</option>
+                            <option value="E">E</option>
+                            <option value="F">F</option>
+                            <option value="F#">F#</option>
+                            <option value="G♭">G♭ (Gb)</option>
+                            <option value="G">G</option>
+                            <option value="A♭">A♭ (Ab)</option>
+                            <option value="A">A</option>
+                            <option value="B♭">B♭ (Bb)</option>
+                            <option value="B">B</option>
+                            <option value="C♭">C♭ (Cb)</option>
+                        </select>
+                        <select id="select-musical-scale" aria-label="Musical Scale">
+                            <option value="MAJOR">Major (Ionian)</option>
+                            <option value="MINOR">Natural Minor</option>
+                            <option value="HARMONIC_MINOR">Harmonic Minor</option>
+                            <option value="DORIAN">Dorian</option>
+                            <option value="PHRYGIAN">Phrygian</option>
+                            <option value="LYDIAN">Lydian</option>
+                            <option value="MIXOLYDIAN">Mixolydian</option>
+                            <option value="PENTATONIC_MAJOR">Major Pentatonic</option>
+                            <option value="PENTATONIC_MINOR">Minor Pentatonic</option>
+                        </select>
+                    </div>
+                </div>
+
+                <div class="form-group">
+                    <div class="label-row">
+                        <label for="input-notes">12 Note Pool <span class="muted small">(supports ♭ / b, ♯ / #)</span></label>
                         <span id="notes-validation-pill" class="validation-pill valid">12/12 &bull; 6 pitch classes</span>
                     </div>
                     <input id="input-notes" type="text" value="C D E G A B C D E G A B"
-                           placeholder="C D E G A B C D E G A B" required>
+                           placeholder="e.g. D♭ E♭ F G♭ A♭ B♭ C D♭ E♭ F G♭ A♭" required>
+                    <div class="accidental-pad" id="accidental-pad" aria-label="Quick flat and sharp symbols">
+                        <span class="accidental-pad-label">Quick notes:</span>
+                        <button type="button" class="acc-btn" data-insert="C♭" title="Insert C flat">C♭</button>
+                        <button type="button" class="acc-btn" data-insert="D♭" title="Insert D flat">D♭</button>
+                        <button type="button" class="acc-btn" data-insert="E♭" title="Insert E flat">E♭</button>
+                        <button type="button" class="acc-btn" data-insert="F♭" title="Insert F flat">F♭</button>
+                        <button type="button" class="acc-btn" data-insert="G♭" title="Insert G flat">G♭</button>
+                        <button type="button" class="acc-btn" data-insert="A♭" title="Insert A flat">A♭</button>
+                        <button type="button" class="acc-btn" data-insert="B♭" title="Insert B flat">B♭</button>
+                        <button type="button" class="acc-btn" data-insert="C#" title="Insert C sharp">C#</button>
+                        <button type="button" class="acc-btn" data-insert="F#" title="Insert F sharp">F#</button>
+                        <button type="button" class="acc-btn acc-symbol" data-suffix="♭" title="Append ♭ to current note">♭</button>
+                        <button type="button" class="acc-btn acc-symbol" data-suffix="♯" title="Append ♯ to current note">♯</button>
+                    </div>
                     <div class="preset-chips" id="note-presets">
                         <button type="button" class="chip" data-notes="C D E G A B C D E G A B">Engine Default</button>
                         <button type="button" class="chip" data-notes="A B C D E F G A B C D E">A Minor</button>
                         <button type="button" class="chip" data-notes="D E F G A B C D E F G A">D Dorian</button>
                         <button type="button" class="chip" data-notes="C# D E F# G# A B C# D E F# G#">C# Phrygian</button>
                         <button type="button" class="chip" data-notes="F G A B C D E F G A B C">F Lydian</button>
+                        <button type="button" class="chip" data-notes="D♭ E♭ F G♭ A♭ B♭ C D♭ E♭ F G♭ A♭" data-key="D♭" data-scale="MAJOR">D♭ Major</button>
+                        <button type="button" class="chip" data-notes="E♭ F G A♭ B♭ C D E♭ F G A♭ B♭" data-key="E♭" data-scale="MAJOR">E♭ Major</button>
+                        <button type="button" class="chip" data-notes="G♭ A♭ B♭ C♭ D♭ E♭ F G♭ A♭ B♭ C♭ D♭" data-key="G♭" data-scale="MAJOR">G♭ Major</button>
+                        <button type="button" class="chip" data-notes="A♭ B♭ C D♭ E♭ F G A♭ B♭ C D♭ E♭" data-key="A♭" data-scale="MAJOR">A♭ Major</button>
+                        <button type="button" class="chip" data-notes="B♭ C D E♭ F G A B♭ C D E♭ F" data-key="B♭" data-scale="MAJOR">B♭ Major</button>
+                        <button type="button" class="chip" data-notes="C♭ D♭ E♭ F♭ G♭ A♭ B♭ C♭ D♭ E♭ F♭ G♭" data-key="C♭" data-scale="MAJOR">C♭ Major</button>
+                        <button type="button" class="chip" data-notes="F G A♭ B♭ C D♭ E♭ F G A♭ B♭ C" data-key="F" data-scale="MINOR">F Minor</button>
                     </div>
                 </div>
 
@@ -195,24 +284,51 @@
 
             <!-- Active Composition Stage -->
             <div id="active-stage" class="hidden">
-                <!-- Batch Results List (selectable compositions with per-item playback & exports) -->
+                <!-- Batch Results List (selectable compositions with per-item playback, favourite, select & compare) -->
                 <div id="batch-bar" class="panel batch-bar hidden">
                     <div class="batch-header">
                         <div class="batch-title-group">
                             <span class="batch-label">Generated Compositions</span>
                             <span id="batch-count-badge" class="badge">0 / 0</span>
+                            <div class="batch-quick-tabs" id="batch-quick-tabs">
+                                <button type="button" class="batch-tab active" data-batch-filter="ALL">All</button>
+                                <button type="button" class="batch-tab" data-batch-filter="FAVOURITES">Favourites &#9733;</button>
+                                <button type="button" class="batch-tab" data-batch-filter="SELECTED">Selected &#10003;</button>
+                            </div>
                         </div>
-                        <input id="batch-filter" class="batch-filter-input" type="search" placeholder="Filter batch by # or title...">
+                        <div class="batch-toolbar-right">
+                            <button id="btn-compare-selected" class="btn btn-secondary btn-xs" type="button">Compare Selected (0)</button>
+                            <input id="batch-filter" class="batch-filter-input" type="search" placeholder="Filter batch by # or title...">
+                        </div>
                     </div>
+                    <div id="batch-similarity-banner" class="similarity-banner hidden"></div>
                     <div id="batch-pills" class="batch-list"></div>
                 </div>
 
-                <!-- Cue Header + Exports -->
+                <!-- Phase 6.3 Multi-Candidate Comparison Studio -->
+                <div id="comparison-panel" class="panel comparison-panel hidden">
+                    <div class="panel-header wrap">
+                        <div>
+                            <h3>Side-by-Side Candidate Comparison</h3>
+                            <p class="muted small">Compare melody contour, chord progression, dynamics, and all 5 orchestral tracks.</p>
+                        </div>
+                        <button id="btn-close-compare" class="btn btn-ghost btn-xs" type="button">Hide Comparison</button>
+                    </div>
+                    <div id="compare-differences" class="compare-diff-box hidden"></div>
+                    <div id="compare-similar-warn" class="alert alert-warn hidden"></div>
+                    <div id="compare-grid" class="compare-grid"></div>
+                </div>
+
+                <!-- Cue Header + Selection + Refinement + Exports -->
                 <div class="panel cue-header-panel">
                     <div class="cue-meta">
                         <div class="cue-title-row">
                             <h2 id="cue-title">Cinematic_00001</h2>
                             <span id="cue-mood-badge" class="mood-badge">EMOTIONAL</span>
+                            <span id="cue-scale-badge" class="variation-badge hidden">Scale</span>
+                            <span id="cue-variation-label" class="variation-badge hidden">Variation</span>
+                            <span id="cue-selected-badge" class="selected-badge hidden">&#10003; Selected</span>
+                            <span id="cue-parent-badge" class="refined-badge hidden">&#8627; Refined</span>
                         </div>
                         <div class="cue-stats">
                             <span id="stat-bpm">82 BPM</span>
@@ -228,11 +344,26 @@
                     </div>
 
                     <div class="export-actions">
+                        <button id="btn-cue-favourite" class="btn btn-ghost" type="button" title="Toggle Favourite (does not delete when removed)">
+                            &#9734; Favourite
+                        </button>
+                        <button id="btn-cue-select" class="btn btn-secondary" type="button" title="Mark as Preferred Selection">
+                            &#10003; Select Preferred
+                        </button>
+                        <button id="btn-cue-refine" class="btn btn-secondary" type="button" title="Generate a refined variation while keeping this score intact">
+                            &#10022; Refine
+                        </button>
                         <button id="btn-export-midi" class="btn btn-secondary" type="button" title="Download Multi-Track MIDI (.mid)">
                             Export MIDI (.mid)
                         </button>
                         <button id="btn-export-xml" class="btn btn-secondary" type="button" title="Download Lead Melody MusicXML (.musicxml)">
                             Export MusicXML
+                        </button>
+                        <button id="btn-export-wav" class="btn btn-primary" type="button" title="Render &amp; Download Studio WAV (44.1kHz Stereo SoundFont)">
+                            Render WAV
+                        </button>
+                        <button id="btn-export-mp3" class="btn btn-secondary" type="button" title="Render &amp; Download MP3 (192kbps LAME)">
+                            Render MP3
                         </button>
                     </div>
                 </div>
@@ -263,6 +394,43 @@
 
                     <div class="mixer-grid" id="mixer-grid">
                         <!-- Rendered dynamically per 5 tracks -->
+                    </div>
+
+                    <div class="audio-master-bar" id="audio-master-bar">
+                        <div class="audio-master-header">
+                            <span class="muted small">Studio SoundFont Export FX <span id="audio-engine-badge" class="mono-val">(SoundFont + Stereo Hall)</span></span>
+                            <div class="audio-fx-controls">
+                                <label class="fx-control">
+                                    <span>Reverb <strong id="fx-reverb-val" class="mono-val">32%</strong></span>
+                                    <input id="input-fx-reverb" type="range" min="0" max="80" value="32">
+                                </label>
+                                <label class="fx-control">
+                                    <span>Room <strong id="fx-room-val" class="mono-val">76%</strong></span>
+                                    <input id="input-fx-room" type="range" min="25" max="95" value="76">
+                                </label>
+                                <label class="fx-control">
+                                    <span>Master <strong id="fx-gain-val" class="mono-val">0 dB</strong></span>
+                                    <input id="input-fx-gain" type="range" min="-12" max="6" value="0">
+                                </label>
+                            </div>
+                        </div>
+
+                        <div id="audio-render-progress" class="generation-progress hidden" aria-live="polite">
+                            <div class="progress-header">
+                                <span id="audio-render-stage">Rendering audio...</span>
+                                <span id="audio-render-pct" class="mono-val">0%</span>
+                            </div>
+                            <div class="progress-track">
+                                <div id="audio-render-fill" class="progress-fill" style="width: 0%;"></div>
+                            </div>
+                        </div>
+
+                        <div id="audio-render-error" class="alert alert-error hidden"></div>
+
+                        <div id="audio-rendered-preview" class="audio-rendered-preview hidden">
+                            <span id="audio-rendered-label" class="mono-val small">Rendered Audio</span>
+                            <audio id="audio-rendered-player" controls preload="metadata"></audio>
+                        </div>
                     </div>
                 </div>
 
@@ -346,9 +514,14 @@
     <div class="drawer-header">
         <div>
             <h2>Composition History</h2>
-            <p class="muted small">Saved in MySQL</p>
+            <p class="muted small">Saved Favourites, Selected &amp; Refined Cues</p>
         </div>
         <button id="btn-close-history" class="btn btn-ghost btn-sm" type="button">&times;</button>
+    </div>
+    <div class="history-tabs" id="history-filter-tabs">
+        <button type="button" class="history-tab active" data-history-filter="ALL">All</button>
+        <button type="button" class="history-tab" data-history-filter="FAVOURITES">Favourites &#9733;</button>
+        <button type="button" class="history-tab" data-history-filter="SELECTED">Selected &#10003;</button>
     </div>
     <div class="drawer-search">
         <input id="history-search" type="search" placeholder="Search by title, mood, or stem...">
@@ -357,11 +530,83 @@
 </aside>
 <div id="drawer-backdrop" class="backdrop hidden"></div>
 
+<!-- Refinement Modal -->
+<div id="refine-modal" class="modal hidden" role="dialog" aria-modal="true">
+    <div class="modal-card modal-card-wide">
+        <div class="modal-header">
+            <div>
+                <h2>Refine Selected Composition</h2>
+                <p id="refine-parent-label" class="muted small">Creates a brand-new variation while keeping the original score unchanged.</p>
+            </div>
+            <button id="btn-close-refine" class="btn btn-ghost btn-sm" type="button">&times;</button>
+        </div>
+        <form id="refine-form" class="auth-form">
+            <div class="form-group">
+                <label for="refine-title">New Variation Title <span class="muted">(optional)</span></label>
+                <input id="refine-title" type="text" maxlength="120" placeholder="Leave blank for automatic (Refined) title">
+            </div>
+            <div class="form-group">
+                <label>Musical Direction <span class="muted small">(easy guides for any listener)</span></label>
+                <div class="refine-preset-grid" id="refine-preset-grid">
+                    <button type="button" class="refine-preset-btn active" data-preset="SUBTLE_VARIATION">Fresh Melody Variation</button>
+                    <button type="button" class="refine-preset-btn" data-preset="MORE_MELODIC">More Flowing Melody</button>
+                    <button type="button" class="refine-preset-btn" data-preset="MORE_DRAMATIC">Bigger Heroic Climax</button>
+                    <button type="button" class="refine-preset-btn" data-preset="CALMER_INTIMATE">Softer &amp; Intimate</button>
+                    <button type="button" class="refine-preset-btn" data-preset="FASTER_DRIVE">Stronger Drive</button>
+                    <button type="button" class="refine-preset-btn" data-preset="BRIGHTER_HOPE">Brighter &amp; Hopeful</button>
+                    <button type="button" class="refine-preset-btn" data-preset="DARKER_TENSE">Darker &amp; Tense</button>
+                </div>
+                <input id="refine-preset" type="hidden" value="SUBTLE_VARIATION">
+            </div>
+            <div class="form-row-2">
+                <div class="form-group">
+                    <div class="label-row">
+                        <label for="refine-energy">Energy Shift</label>
+                        <span id="refine-energy-val" class="mono-val">0</span>
+                    </div>
+                    <input id="refine-energy" type="range" min="-20" max="20" step="2" value="0">
+                </div>
+                <div class="form-group">
+                    <div class="label-row">
+                        <label for="refine-tempo">Tempo Shift (BPM)</label>
+                        <span id="refine-tempo-val" class="mono-val">0 BPM</span>
+                    </div>
+                    <input id="refine-tempo" type="range" min="-12" max="12" step="1" value="0">
+                </div>
+            </div>
+            <div class="form-row-2">
+                <div class="form-group">
+                    <label for="refine-count">New Variations to Create <span class="muted">(1–5)</span></label>
+                    <input id="refine-count" type="number" min="1" max="5" value="2">
+                </div>
+                <div class="form-group">
+                    <label>Keep / Adjust Tracks</label>
+                    <div class="refine-tracks-row">
+                        <label class="inline-chk"><input id="refine-strings" type="checkbox" checked> Strings</label>
+                        <label class="inline-chk"><input id="refine-cello" type="checkbox" checked> Cello</label>
+                        <label class="inline-chk"><input id="refine-pads" type="checkbox" checked> Pad</label>
+                        <label class="inline-chk"><input id="refine-bass" type="checkbox" checked> Bass</label>
+                    </div>
+                </div>
+            </div>
+            <div class="form-group">
+                <label for="refine-note">Note <span class="muted">(optional reminder)</span></label>
+                <input id="refine-note" type="text" maxlength="240" placeholder="e.g., Try warmer strings swell for final scene">
+            </div>
+            <div id="refine-error" class="alert alert-error hidden"></div>
+            <div class="modal-footer-actions">
+                <button id="btn-cancel-refine" class="btn btn-ghost" type="button">Cancel</button>
+                <button id="btn-submit-refine" class="btn btn-primary" type="submit">Generate Refined Variation(s)</button>
+            </div>
+        </form>
+    </div>
+</div>
+
 <!-- Auth Modal -->
 <div id="auth-modal" class="modal hidden" role="dialog" aria-modal="true">
     <div class="modal-card">
         <div class="modal-header">
-            <h2 id="auth-modal-title">Sign In to Studio</h2>
+            <h2 id="auth-modal-title">Sign In to Darkwood</h2>
             <button id="btn-close-auth" class="btn btn-ghost btn-sm" type="button">&times;</button>
         </div>
 

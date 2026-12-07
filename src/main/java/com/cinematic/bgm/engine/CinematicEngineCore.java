@@ -5,12 +5,15 @@ import java.io.ByteArrayOutputStream;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.util.*;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 /**
  * Thread-safe, request-scoped integration of CinematicBGMEngine.java.
- * Preserves the pitch pool, motif development, rhythm selection, chord progression,
- * 5-track MIDI arrangement, MusicXML lead sheet, and fingerprint deduplication,
- * while adding rich musical variation across batches of up to 100 compositions.
+ * Provides tonic-aware scale recognition, diatonic chord construction
+ * (major, minor, diminished, augmented, suspended), modal/key-appropriate
+ * chord progressions, voice leading across all 5 tracks, motif development,
+ * phrase-ending harmonic resolution, MIDI/MusicXML export, and batch deduplication.
  */
 public class CinematicEngineCore {
 
@@ -45,21 +48,123 @@ public class CinematicEngineCore {
         {8}                       // 19: whole-bar sustain
     };
 
-    // Diatonic-like progression templates expressed as indices into pitchClasses.
-    private static final int[][] CHORD_PROGRESSIONS = {
-        {0, 4, 5, 3},
-        {0, 5, 2, 4},
-        {0, 2, 4, 1},
-        {0, 3, 4, 0},
-        {0, 5, 3, 4},
-        {0, 1, 4, 2},
-        {0, 4, 1, 3},
-        {0, 2, 5, 4}
-    };
-
     private static final String[] NOTE_NAMES_SHARP = {
         "C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"
     };
+
+    private static final String[] NOTE_NAMES_FLAT = {
+        "C", "Db", "D", "Eb", "E", "F", "Gb", "G", "Ab", "A", "Bb", "B"
+    };
+
+    public enum ScaleType {
+        MAJOR("Major (Ionian)"),
+        NATURAL_MINOR("Natural Minor (Aeolian)"),
+        HARMONIC_MINOR("Harmonic Minor"),
+        MELODIC_MINOR("Melodic Minor"),
+        DORIAN("Dorian"),
+        PHRYGIAN("Phrygian"),
+        LYDIAN("Lydian"),
+        MIXOLYDIAN("Mixolydian"),
+        LOCRIAN("Locrian"),
+        MAJOR_HEXATONIC("Major Hexatonic"),
+        MAJOR_PENTATONIC("Major Pentatonic"),
+        MINOR_PENTATONIC("Minor Pentatonic"),
+        CUSTOM("Custom Mode");
+
+        private final String displayName;
+
+        ScaleType(String displayName) {
+            this.displayName = displayName;
+        }
+
+        public String displayName() {
+            return displayName;
+        }
+    }
+
+    public enum ChordQuality {
+        MAJOR("", true),
+        MINOR("m", false),
+        DIMINISHED("dim", false),
+        AUGMENTED("aug", true),
+        SUS4("sus4", true),
+        SUS2("sus2", true),
+        MAJOR_NO5("(no5)", true),
+        MINOR_NO5("m(no5)", false),
+        DYAD("5", true),
+        ADD9("add9", true),
+        MINOR_ADD9("madd9", false),
+        MAJOR_6("6", true),
+        MINOR_6("m6", false),
+        MAJOR_7("maj7", true),
+        MINOR_7("m7", false),
+        DOMINANT_7("7", true),
+        HALF_DIMINISHED("m7b5", false),
+        DIMINISHED_7("dim7", false);
+
+        private final String suffix;
+        private final boolean uppercaseRoman;
+
+        ChordQuality(String suffix, boolean uppercaseRoman) {
+            this.suffix = suffix;
+            this.uppercaseRoman = uppercaseRoman;
+        }
+
+        public String suffix() {
+            return suffix;
+        }
+
+        public boolean uppercaseRoman() {
+            return uppercaseRoman;
+        }
+    }
+
+    public static class DiatonicChord {
+        public final int degreeIndex; // 0-based index in tonic-ordered pitchClasses
+        public final int rootPc;
+        public final int thirdPc;
+        public final int fifthPc;
+        public final int extensionPc; // -1 if pure triad/sus
+        public final ChordQuality quality;
+        public final String symbol;
+        public final String romanNumeral;
+
+        public DiatonicChord(
+                int degreeIndex, int rootPc, int thirdPc, int fifthPc,
+                ChordQuality quality, String symbol, String romanNumeral) {
+            this(degreeIndex, rootPc, thirdPc, fifthPc, -1, quality, symbol, romanNumeral);
+        }
+
+        public DiatonicChord(
+                int degreeIndex, int rootPc, int thirdPc, int fifthPc, int extensionPc,
+                ChordQuality quality, String symbol, String romanNumeral) {
+            this.degreeIndex = degreeIndex;
+            this.rootPc = rootPc;
+            this.thirdPc = thirdPc;
+            this.fifthPc = fifthPc;
+            this.extensionPc = extensionPc;
+            this.quality = quality;
+            this.symbol = symbol;
+            this.romanNumeral = romanNumeral;
+        }
+
+        public int[] toTriadArray() {
+            return new int[]{rootPc, thirdPc, fifthPc};
+        }
+
+        public int[] toExtendedArray() {
+            if (extensionPc >= 0 && extensionPc != rootPc && extensionPc != thirdPc && extensionPc != fifthPc) {
+                return new int[]{rootPc, thirdPc, fifthPc, extensionPc};
+            }
+            return toTriadArray();
+        }
+
+        public boolean containsPitchClass(int pc) {
+            int norm = Math.floorMod(pc, 12);
+            return norm == rootPc || norm == thirdPc || norm == fifthPc
+                || (extensionPc >= 0 && norm == extensionPc);
+        }
+    }
 
     public enum RhythmProfile {
         LYRICAL, FLOWING, SYNCOPATED, DRIVING, SPACIOUS
@@ -89,6 +194,149 @@ public class CinematicEngineCore {
         PEDAL_WHOLE, ROOT_FIFTH_PULSE, CADENTIAL_WALK
     }
 
+    public enum SectionRole {
+        INTRO, BUILDUP, CLIMAX, RESOLUTION
+    }
+
+    public enum HarmonicStrategy {
+        AUTO, TONAL_FOUNDATION, MODAL_DRIFT, TENSE_CHROMATIC_COLOR, ANTHEMIC_LIFT, SUSPENSE_PEDAL
+    }
+
+    public enum EndingStyle {
+        AUTO, AUTHENTIC_RESOLVE, PLAGAL_WARM, UNRESOLVED_SUSPENSE
+    }
+
+    /**
+     * Immutable, validated snapshot indicating whether intentional Creative Director
+     * musical direction is active. Active ONLY when a valid non-AUTO musical
+     * directive is intentionally supplied; legacy requests, 12+ bar lengths, and
+     * default section hints retain Phase 5 compatibility (active = false).
+     */
+    public static final class CreativeDirectionProfile {
+        private final boolean active;
+        private final RhythmProfile rhythmProfileHint;
+        private final ContourProfile contourProfileHint;
+        private final HarmonicStrategy harmonicStrategy;
+        private final EndingStyle endingStyle;
+        private final Boolean climaxApexLift;
+
+        private CreativeDirectionProfile(
+                boolean active,
+                RhythmProfile rhythmProfileHint,
+                ContourProfile contourProfileHint,
+                HarmonicStrategy harmonicStrategy,
+                EndingStyle endingStyle,
+                Boolean climaxApexLift) {
+            this.active = active;
+            this.rhythmProfileHint = rhythmProfileHint;
+            this.contourProfileHint = contourProfileHint;
+            this.harmonicStrategy = harmonicStrategy;
+            this.endingStyle = endingStyle;
+            this.climaxApexLift = climaxApexLift;
+        }
+
+        public boolean active() { return active; }
+        public RhythmProfile rhythmProfileHint() { return rhythmProfileHint; }
+        public ContourProfile contourProfileHint() { return contourProfileHint; }
+        public HarmonicStrategy harmonicStrategy() { return harmonicStrategy; }
+        public EndingStyle endingStyle() { return endingStyle; }
+        public Boolean climaxApexLift() { return climaxApexLift; }
+
+        public static CreativeDirectionProfile resolve(EngineConfig cfg) {
+            if (cfg == null) {
+                return new CreativeDirectionProfile(false, null, null, HarmonicStrategy.AUTO, EndingStyle.AUTO, null);
+            }
+            RhythmProfile rhythm = validateOptionalEnum(cfg.rhythmProfileHint, RhythmProfile.class, "rhythmProfileHint");
+            ContourProfile contour = validateOptionalEnum(cfg.contourProfileHint, ContourProfile.class, "contourProfileHint");
+            HarmonicStrategy hStrat = validateOptionalEnum(cfg.harmonicStrategy, HarmonicStrategy.class, "harmonicStrategy");
+            EndingStyle endStyle = validateOptionalEnum(cfg.endingStyle, EndingStyle.class, "endingStyle");
+            HarmonicStrategy effectiveStrat = hStrat != null ? hStrat : HarmonicStrategy.AUTO;
+            EndingStyle effectiveEnd = endStyle != null ? endStyle : EndingStyle.AUTO;
+            boolean isActive = (rhythm != null)
+                || (contour != null)
+                || (effectiveStrat != HarmonicStrategy.AUTO)
+                || (effectiveEnd != EndingStyle.AUTO)
+                || (cfg.climaxApexLift != null);
+            return new CreativeDirectionProfile(
+                isActive, rhythm, contour, effectiveStrat, effectiveEnd, cfg.climaxApexLift
+            );
+        }
+
+        private static <E extends Enum<E>> E validateOptionalEnum(String raw, Class<E> enumType, String fieldName) {
+            if (raw == null || raw.isBlank() || "AUTO".equalsIgnoreCase(raw.trim())) {
+                return null;
+            }
+            try {
+                return Enum.valueOf(enumType, raw.trim().toUpperCase(Locale.ROOT));
+            } catch (IllegalArgumentException ex) {
+                throw new IllegalArgumentException(
+                    "Invalid directive field '" + fieldName + "': " + raw.trim()
+                        + ". Expected one of " + Arrays.toString(enumType.getEnumConstants()) + " or AUTO."
+                );
+            }
+        }
+    }
+
+    public enum ArrangementArchetype {
+        INTIMATE_SOLO_BUILD("Intimate Solo Build"),
+        SYMPHONIC_SWELL("Symphonic Swell"),
+        DRIVING_OSTINATO("Driving Ostinato"),
+        AMBIENT_DRIFT("Ambient Drift"),
+        CALL_AND_RESPONSE("Call & Response");
+
+        private final String displayName;
+
+        ArrangementArchetype(String displayName) {
+            this.displayName = displayName;
+        }
+
+        public String displayName() {
+            return displayName;
+        }
+    }
+
+    public static class SectionHint {
+        public String sectionName;
+        public int startBar;
+        public int endBar;
+        public int targetEnergy;
+        public String dynamicMarking;
+
+        public SectionHint() {}
+
+        public SectionHint(String sectionName, int startBar, int endBar, int targetEnergy, String dynamicMarking) {
+            this.sectionName = sectionName;
+            this.startBar = startBar;
+            this.endBar = endBar;
+            this.targetEnergy = targetEnergy;
+            this.dynamicMarking = dynamicMarking;
+        }
+
+        public SectionHint copy() {
+            return new SectionHint(sectionName, startBar, endBar, targetEnergy, dynamicMarking);
+        }
+    }
+
+    public static class SectionArcInfo {
+        public String sectionName;
+        public String role;
+        public int startBar;
+        public int endBar;
+        public int targetEnergy;
+        public String dynamicMarking;
+        public List<String> activeTracks = new ArrayList<>();
+    }
+
+    public static class ExpressionEvent {
+        public String track;
+        public int channel;
+        public int controller;
+        public int value;
+        public long tick;
+        public int bar;
+        public String type;
+    }
+
     @FunctionalInterface
     public interface BatchProgressListener {
         void onProgress(int created, int requested, Composition composition);
@@ -107,6 +355,13 @@ public class CinematicEngineCore {
         public boolean addCello = true;
         public boolean addPads = true;
         public boolean addBass = true;
+        public String archetype; // optional: null or "AUTO" selects mood-appropriate archetypes
+        public List<SectionHint> sectionHints;
+        public String rhythmProfileHint; // optional RhythmProfile or "AUTO"
+        public String contourProfileHint; // optional ContourProfile or "AUTO"
+        public String harmonicStrategy; // optional HarmonicStrategy or "AUTO"
+        public Boolean climaxApexLift; // optional null (default), true (peak lift), false (restrained)
+        public String endingStyle; // optional EndingStyle or "AUTO"
 
         public EngineConfig() {}
 
@@ -124,6 +379,18 @@ public class CinematicEngineCore {
             c.addCello = this.addCello;
             c.addPads = this.addPads;
             c.addBass = this.addBass;
+            c.archetype = this.archetype;
+            c.rhythmProfileHint = this.rhythmProfileHint;
+            c.contourProfileHint = this.contourProfileHint;
+            c.harmonicStrategy = this.harmonicStrategy;
+            c.climaxApexLift = this.climaxApexLift;
+            c.endingStyle = this.endingStyle;
+            if (this.sectionHints != null) {
+                c.sectionHints = new ArrayList<>(this.sectionHints.size());
+                for (SectionHint h : this.sectionHints) {
+                    if (h != null) c.sectionHints.add(h.copy());
+                }
+            }
             return c;
         }
     }
@@ -147,16 +414,23 @@ public class CinematicEngineCore {
         public List<Integer> motif = new ArrayList<>();
         public String fingerprint;
 
-        // Per-composition musical variation profile
+        // Per-composition musical variation & harmonic profile
+        public String archetype = ArrangementArchetype.SYMPHONIC_SWELL.name();
+        public List<SectionArcInfo> sections = new ArrayList<>();
         public String rhythmProfile = RhythmProfile.LYRICAL.name();
         public String contourProfile = ContourProfile.ARCH.name();
-        public int progressionIndex = 2;
+        public int progressionIndex = 0;
+        public List<Integer> barChordDegrees = new ArrayList<>();
+        public List<String> barChordQualities = new ArrayList<>();
         public String stringsMode = StringsMode.OCTAVE_DOUBLE.name();
         public int stringsEntryBar = 1;
         public String celloMode = CelloMode.SUSTAINED_COUNTER.name();
         public String padMode = PadMode.CLOSE_TRIAD.name();
         public String bassMode = BassMode.PEDAL_WHOLE.name();
         public String orchestrationSummary = "";
+        public long orchestrationSeed = 0L;
+        public MotifSentenceEngine.MotifCell motifCell;
+        public List<MotifSentenceEngine.BarPlan> phrasePlan = new ArrayList<>();
     }
 
     public static class TrackNoteInfo {
@@ -180,7 +454,12 @@ public class CinematicEngineCore {
         public int bar;
         public List<Integer> pitchClasses;
         public List<String> noteNames;
+        public List<Integer> extendedPitchClasses;
+        public List<String> extendedNoteNames;
         public String chordLabel;
+        public String chordSymbol;
+        public String romanNumeral;
+        public String quality;
     }
 
     public static class ArrangementData {
@@ -193,6 +472,19 @@ public class CinematicEngineCore {
         public double durationSeconds;
         public double totalBeats;
         public String orchestrationSummary;
+        public String scaleName;
+        public String tonicNoteName;
+        public String sceneDescription;
+        public String directorInterpretation;
+        public String emotionalArc;
+        public String dynamicsSummary;
+        public String archetype;
+        public String variationLabel;
+        public String variationSummary;
+        public String rhythmProfile;
+        public String contourProfile;
+        public List<SectionArcInfo> sections;
+        public List<ExpressionEvent> expressionEvents;
     }
 
     public static class BatchResult {
@@ -200,21 +492,51 @@ public class CinematicEngineCore {
         public int requested;
         public int created;
         public boolean exhausted;
+        public int nearDuplicatesRejected = 0;
+        public List<String> closeSimilarityWarnings = new ArrayList<>();
+        public String similaritySummary = "";
     }
 
     private final EngineConfig config;
-    private final Random rng = new Random();
-    private int[] pitchClasses;
-    private int[] melodyPool;
+    private final CreativeDirectionProfile directionProfile;
+    private final long baseSeed;
+    private final Random rng;
+    private long composeSequence = 0L;
+    private boolean preferFlats;
     private int tonic;
+    private int[] pitchClasses;          // ordered ascending from tonic (pitchClasses[0] == tonic)
+    private Set<Integer> pitchClassSet;
+    private ScaleType scaleType;
+    private DiatonicChord[] scaleChords; // one diatonic chord per degree in pitchClasses
+    private List<int[]> scaleProgressions;
+    private int[] melodyPool;
 
     public CinematicEngineCore(EngineConfig sourceConfig) {
+        this(sourceConfig, new Random().nextLong());
+    }
+
+    public CinematicEngineCore(EngineConfig sourceConfig, long randomSeed) {
         if (sourceConfig == null) {
             throw new IllegalArgumentException("Engine configuration is required.");
         }
+        this.baseSeed = randomSeed;
+        this.rng = new Random(randomSeed);
         this.config = sourceConfig.copy();
         validateConfig();
+        this.directionProfile = CreativeDirectionProfile.resolve(this.config);
         initializePitchPool();
+    }
+
+    public boolean isCreativeDirectionActive() {
+        return directionProfile.active();
+    }
+
+    public CreativeDirectionProfile getDirectionProfile() {
+        return directionProfile;
+    }
+
+    public static CreativeDirectionProfile resolveDirectionProfile(EngineConfig cfg) {
+        return CreativeDirectionProfile.resolve(cfg);
     }
 
     private void validateConfig() {
@@ -246,22 +568,43 @@ public class CinematicEngineCore {
         }
     }
 
-    // Convert the user's note collection into a pitch pool across several octaves.
+    // Convert the user's note collection into a tonic-ordered scale, diatonic chord map, and pitch pool.
     private void initializePitchPool() {
         if (config.notes.length != 12) {
             throw new IllegalArgumentException("You must enter exactly 12 note names.");
         }
 
-        TreeSet<Integer> pcs = new TreeSet<>();
+        int flatCount = 0;
+        int sharpCount = 0;
+        Set<Integer> pcs = new HashSet<>();
         for (String n : config.notes) {
-            pcs.add(noteToPc(n));
+            String normalizedPc = normalizePitchClassName(n);
+            if (normalizedPc.length() == 2 && normalizedPc.charAt(1) == 'b') {
+                flatCount++;
+            } else if (normalizedPc.length() == 2 && normalizedPc.charAt(1) == '#') {
+                sharpCount++;
+            }
+            pcs.add(noteToPc(normalizedPc));
         }
         if (pcs.size() < 4) {
             throw new IllegalArgumentException("Please provide at least four different pitch classes.");
         }
 
-        pitchClasses = pcs.stream().mapToInt(Integer::intValue).toArray();
-        tonic = noteToPc(config.notes[0]);
+        this.preferFlats = flatCount > sharpCount;
+        this.tonic = noteToPc(config.notes[0]);
+        this.pitchClassSet = Collections.unmodifiableSet(pcs);
+
+        // Order pitch classes ascending starting from the user's tonic so degree 0 is ALWAYS tonic.
+        List<Integer> ordered = new ArrayList<>(pcs);
+        ordered.sort(Comparator.comparingInt(pc -> Math.floorMod(pc - tonic, 12)));
+        this.pitchClasses = ordered.stream().mapToInt(Integer::intValue).toArray();
+
+        this.scaleType = detectScaleType();
+        this.scaleChords = new DiatonicChord[this.pitchClasses.length];
+        for (int deg = 0; deg < this.pitchClasses.length; deg++) {
+            this.scaleChords[deg] = buildDiatonicChord(deg);
+        }
+        this.scaleProgressions = buildProgressionsForScale();
 
         ArrayList<Integer> pool = new ArrayList<>();
         // Comfortable lead register, roughly C3–C6.
@@ -270,26 +613,325 @@ public class CinematicEngineCore {
                 pool.add(midi);
             }
         }
-        melodyPool = pool.stream().mapToInt(Integer::intValue).toArray();
+        this.melodyPool = pool.stream().mapToInt(Integer::intValue).toArray();
     }
 
-    public static int noteToPc(String raw) {
+    private ScaleType detectScaleType() {
+        Set<Integer> intervals = new HashSet<>();
+        for (int pc : pitchClasses) {
+            intervals.add(Math.floorMod(pc - tonic, 12));
+        }
+        if (intervals.equals(Set.of(0, 2, 4, 5, 7, 9, 11))) return ScaleType.MAJOR;
+        if (intervals.equals(Set.of(0, 2, 3, 5, 7, 8, 10))) return ScaleType.NATURAL_MINOR;
+        if (intervals.equals(Set.of(0, 2, 3, 5, 7, 8, 11))) return ScaleType.HARMONIC_MINOR;
+        if (intervals.equals(Set.of(0, 2, 3, 5, 7, 9, 11))) return ScaleType.MELODIC_MINOR;
+        if (intervals.equals(Set.of(0, 2, 3, 5, 7, 9, 10))) return ScaleType.DORIAN;
+        if (intervals.equals(Set.of(0, 1, 3, 5, 7, 8, 10))) return ScaleType.PHRYGIAN;
+        if (intervals.equals(Set.of(0, 2, 4, 6, 7, 9, 11))) return ScaleType.LYDIAN;
+        if (intervals.equals(Set.of(0, 2, 4, 5, 7, 9, 10))) return ScaleType.MIXOLYDIAN;
+        if (intervals.equals(Set.of(0, 1, 3, 5, 6, 8, 10))) return ScaleType.LOCRIAN;
+        if (intervals.equals(Set.of(0, 2, 4, 7, 9, 11))) return ScaleType.MAJOR_HEXATONIC;
+        if (intervals.equals(Set.of(0, 2, 4, 7, 9))) return ScaleType.MAJOR_PENTATONIC;
+        if (intervals.equals(Set.of(0, 3, 5, 7, 10))) return ScaleType.MINOR_PENTATONIC;
+        return ScaleType.CUSTOM;
+    }
+
+    private DiatonicChord buildDiatonicChord(int degreeIndex) {
+        int root = pitchClasses[degreeIndex];
+        boolean hasM3 = hasInterval(root, 4);
+        boolean hasm3 = hasInterval(root, 3);
+        boolean hasP5 = hasInterval(root, 7);
+        boolean hasDim5 = hasInterval(root, 6);
+        boolean hasAug5 = hasInterval(root, 8);
+        boolean hasP4 = hasInterval(root, 5);
+        boolean hasM2 = hasInterval(root, 2);
+
+        int third;
+        int fifth;
+        ChordQuality quality;
+
+        if (hasM3 && hasP5) {
+            third = mod12(root + 4);
+            fifth = mod12(root + 7);
+            quality = ChordQuality.MAJOR;
+        } else if (hasm3 && hasP5) {
+            third = mod12(root + 3);
+            fifth = mod12(root + 7);
+            quality = ChordQuality.MINOR;
+        } else if (hasm3 && hasDim5) {
+            third = mod12(root + 3);
+            fifth = mod12(root + 6);
+            quality = ChordQuality.DIMINISHED;
+        } else if (hasM3 && hasAug5) {
+            third = mod12(root + 4);
+            fifth = mod12(root + 8);
+            quality = ChordQuality.AUGMENTED;
+        } else if (hasP4 && hasP5) {
+            third = mod12(root + 5);
+            fifth = mod12(root + 7);
+            quality = ChordQuality.SUS4;
+        } else if (hasM2 && hasP5) {
+            third = mod12(root + 2);
+            fifth = mod12(root + 7);
+            quality = ChordQuality.SUS2;
+        } else if (hasM3) {
+            third = mod12(root + 4);
+            fifth = root;
+            quality = ChordQuality.MAJOR_NO5;
+        } else if (hasm3) {
+            third = mod12(root + 3);
+            fifth = root;
+            quality = ChordQuality.MINOR_NO5;
+        } else if (hasP5) {
+            third = mod12(root + 7);
+            fifth = root;
+            quality = ChordQuality.DYAD;
+        } else {
+            third = pitchClasses[(degreeIndex + 1) % pitchClasses.length];
+            fifth = pitchClasses[(degreeIndex + 2) % pitchClasses.length];
+            quality = ChordQuality.DYAD;
+        }
+
+        String rootName = pcToName(root);
+        String symbol = rootName + quality.suffix();
+        String roman = buildRomanNumeral(root, quality);
+        return new DiatonicChord(degreeIndex, root, third, fifth, quality, symbol, roman);
+    }
+
+    private String buildRomanNumeral(int rootPc, ChordQuality quality) {
+        int interval = Math.floorMod(rootPc - tonic, 12);
+        String base = switch (interval) {
+            case 0 -> "I";
+            case 1 -> "bII";
+            case 2 -> "II";
+            case 3 -> isMinorQualityScale() ? "III" : "bIII";
+            case 4 -> "III";
+            case 5 -> "IV";
+            case 6 -> (scaleType == ScaleType.LYDIAN) ? "#IV" : "bV";
+            case 7 -> "V";
+            case 8 -> isMinorQualityScale() ? "VI" : "bVI";
+            case 9 -> "VI";
+            case 10 -> isMinorQualityScale() || scaleType == ScaleType.MIXOLYDIAN ? "VII" : "bVII";
+            default -> "VII";
+        };
+        if (!quality.uppercaseRoman()) {
+            // Preserve leading b/# accidental case while lowercasing Roman letters
+            StringBuilder sb = new StringBuilder();
+            for (int i = 0; i < base.length(); i++) {
+                char ch = base.charAt(i);
+                sb.append(ch == 'b' || ch == '#' ? ch : Character.toLowerCase(ch));
+            }
+            base = sb.toString();
+        }
+        if (quality == ChordQuality.DIMINISHED) return base + "°";
+        if (quality == ChordQuality.AUGMENTED) return base + "+";
+        if (quality == ChordQuality.SUS4) return base + "sus4";
+        if (quality == ChordQuality.SUS2) return base + "sus2";
+        return base;
+    }
+
+    private boolean isMinorQualityScale() {
+        return scaleType == ScaleType.NATURAL_MINOR
+            || scaleType == ScaleType.HARMONIC_MINOR
+            || scaleType == ScaleType.MELODIC_MINOR
+            || scaleType == ScaleType.DORIAN
+            || scaleType == ScaleType.PHRYGIAN
+            || scaleType == ScaleType.LOCRIAN
+            || scaleType == ScaleType.MINOR_PENTATONIC;
+    }
+
+    private List<int[]> buildProgressionsForScale() {
+        List<int[]> result = new ArrayList<>();
+        if (pitchClasses.length == 7) {
+            switch (scaleType) {
+                case MAJOR -> Collections.addAll(result,
+                    new int[]{0, 4, 5, 3}, // I - V - vi - IV
+                    new int[]{0, 3, 4, 0}, // I - IV - V - I
+                    new int[]{0, 5, 3, 4}, // I - vi - IV - V
+                    new int[]{0, 2, 5, 3}, // I - iii - vi - IV
+                    new int[]{5, 3, 0, 4}, // vi - IV - I - V
+                    new int[]{0, 4, 1, 3}, // I - V - ii - IV
+                    new int[]{0, 1, 4, 0}  // I - ii - V - I
+                );
+                case NATURAL_MINOR -> Collections.addAll(result,
+                    new int[]{0, 5, 2, 6}, // i - VI - III - VII
+                    new int[]{0, 3, 5, 4}, // i - iv - VI - v
+                    new int[]{0, 6, 5, 6}, // i - VII - VI - VII
+                    new int[]{0, 2, 6, 3}, // i - III - VII - iv
+                    new int[]{0, 5, 3, 4}, // i - VI - iv - v
+                    new int[]{0, 1, 4, 0}, // i - ii° - v - i
+                    new int[]{5, 6, 0, 4}  // VI - VII - i - v
+                );
+                case DORIAN -> Collections.addAll(result,
+                    new int[]{0, 3, 6, 0}, // i - IV - VII - i
+                    new int[]{0, 6, 3, 0}, // i - VII - IV - i
+                    new int[]{0, 1, 3, 4}, // i - ii - IV - v
+                    new int[]{0, 2, 3, 6}, // i - III - IV - VII
+                    new int[]{0, 4, 3, 6}, // i - v - IV - VII
+                    new int[]{0, 2, 6, 3}  // i - III - VII - IV
+                );
+                case PHRYGIAN -> Collections.addAll(result,
+                    new int[]{0, 1, 2, 1}, // i - II - III - II
+                    new int[]{0, 1, 6, 0}, // i - II - vii - i
+                    new int[]{0, 5, 1, 0}, // i - VI - II - i
+                    new int[]{0, 3, 1, 6}, // i - iv - II - vii
+                    new int[]{0, 2, 5, 1}, // i - III - VI - II
+                    new int[]{0, 1, 4, 0}  // i - II - v° - i
+                );
+                case LYDIAN -> Collections.addAll(result,
+                    new int[]{0, 1, 6, 0}, // I - II - vii - I
+                    new int[]{0, 1, 4, 0}, // I - II - V - I
+                    new int[]{0, 5, 1, 4}, // I - vi - II - V
+                    new int[]{0, 4, 1, 2}, // I - V - II - iii
+                    new int[]{0, 1, 3, 4}, // I - II - #iv° - V
+                    new int[]{0, 2, 1, 4}  // I - iii - II - V
+                );
+                case HARMONIC_MINOR -> Collections.addAll(result,
+                    new int[]{0, 3, 4, 0}, // i - iv - V - i
+                    new int[]{0, 5, 1, 4}, // i - VI - ii° - V
+                    new int[]{0, 2, 3, 4}, // i - III+ - iv - V
+                    new int[]{0, 5, 3, 4}, // i - VI - iv - V
+                    new int[]{0, 3, 6, 0}, // i - iv - vii° - i
+                    new int[]{5, 3, 4, 0}  // VI - iv - V - i
+                );
+                case MELODIC_MINOR -> Collections.addAll(result,
+                    new int[]{0, 1, 3, 4}, // i - ii - IV - V
+                    new int[]{0, 3, 4, 0}, // i - IV - V - i
+                    new int[]{0, 2, 3, 4}, // i - III+ - IV - V
+                    new int[]{0, 4, 3, 0}, // i - V - IV - i
+                    new int[]{0, 1, 4, 0}  // i - ii - V - i
+                );
+                case MIXOLYDIAN -> Collections.addAll(result,
+                    new int[]{0, 6, 3, 0}, // I - VII - IV - I
+                    new int[]{0, 3, 6, 0}, // I - IV - VII - I
+                    new int[]{0, 4, 6, 3}, // I - v - VII - IV
+                    new int[]{0, 1, 3, 6}  // I - ii - IV - VII
+                );
+                case LOCRIAN -> Collections.addAll(result,
+                    new int[]{0, 1, 2, 1}, // i° - II - iii - II
+                    new int[]{0, 5, 3, 1}, // i° - VI - iv - II
+                    new int[]{0, 2, 5, 1}, // i° - iii - VI - II
+                    new int[]{0, 1, 5, 3}  // i° - II - VI - iv
+                );
+                default -> {}
+            }
+        }
+
+        if (result.isEmpty()) {
+            // Hexatonic, pentatonic, or custom note pool: pick degrees that yield real triads/sus chords
+            List<Integer> strong = new ArrayList<>();
+            List<Integer> secondary = new ArrayList<>();
+            for (DiatonicChord ch : scaleChords) {
+                if (ch.degreeIndex == 0) continue;
+                if (ch.quality == ChordQuality.MAJOR || ch.quality == ChordQuality.MINOR) {
+                    strong.add(ch.degreeIndex);
+                } else if (ch.quality == ChordQuality.SUS4 || ch.quality == ChordQuality.SUS2
+                        || ch.quality == ChordQuality.DIMINISHED) {
+                    secondary.add(ch.degreeIndex);
+                }
+            }
+            List<Integer> usable = new ArrayList<>(strong);
+            usable.addAll(secondary);
+            if (usable.isEmpty()) {
+                for (int d = 1; d < pitchClasses.length; d++) usable.add(d);
+            }
+
+            int d1 = usable.get(0);
+            int d2 = usable.get(Math.min(1, usable.size() - 1));
+            int d3 = usable.get(Math.min(2, usable.size() - 1));
+            int dLast = usable.get(usable.size() - 1);
+
+            result.add(new int[]{0, dLast, d2, d1});
+            result.add(new int[]{0, d1, dLast, d2});
+            result.add(new int[]{0, d2, d1, dLast});
+            result.add(new int[]{0, d3, d2, d1});
+            if (strong.size() >= 2) {
+                int s1 = strong.get(0);
+                int s2 = strong.get(1);
+                int sLast = strong.get(strong.size() - 1);
+                result.add(new int[]{0, sLast, s1, s2});
+                result.add(new int[]{0, s1, s2, sLast});
+            }
+        }
+        return result;
+    }
+
+    private boolean hasInterval(int rootPc, int semitones) {
+        return pitchClassSet.contains(mod12(rootPc + semitones));
+    }
+
+    private String pcToName(int pc) {
+        int norm = Math.floorMod(pc, 12);
+        return preferFlats ? NOTE_NAMES_FLAT[norm] : NOTE_NAMES_SHARP[norm];
+    }
+
+    public ScaleType getScaleType() {
+        return scaleType;
+    }
+
+    public int getTonic() {
+        return tonic;
+    }
+
+    public DiatonicChord[] getScaleChords() {
+        return scaleChords.clone();
+    }
+
+    private static final Pattern NOTE_TOKEN_PATTERN =
+        Pattern.compile("^([A-Ga-g])([#\\u266FbB\\u266D\\u266E])?([0-9]+)?$");
+
+    private static final Map<String, Integer> NOTE_PC_MAP = Map.ofEntries(
+        Map.entry("C", 0), Map.entry("B#", 0),
+        Map.entry("C#", 1), Map.entry("DB", 1),
+        Map.entry("D", 2), Map.entry("D#", 3), Map.entry("EB", 3),
+        Map.entry("E", 4), Map.entry("FB", 4),
+        Map.entry("F", 5), Map.entry("E#", 5),
+        Map.entry("F#", 6), Map.entry("GB", 6),
+        Map.entry("G", 7), Map.entry("G#", 8), Map.entry("AB", 8),
+        Map.entry("A", 9), Map.entry("A#", 10), Map.entry("BB", 10),
+        Map.entry("B", 11), Map.entry("CB", 11)
+    );
+
+    private static Matcher matchNoteToken(String raw) {
         if (raw == null || raw.isBlank()) {
             throw new IllegalArgumentException("Note name cannot be empty.");
         }
-        String n = raw.trim().toUpperCase(Locale.ROOT).replaceAll("[0-9]", "");
-        Map<String, Integer> m = Map.ofEntries(
-            Map.entry("C", 0), Map.entry("B#", 0),
-            Map.entry("C#", 1), Map.entry("DB", 1),
-            Map.entry("D", 2), Map.entry("D#", 3), Map.entry("EB", 3),
-            Map.entry("E", 4), Map.entry("FB", 4),
-            Map.entry("F", 5), Map.entry("E#", 5),
-            Map.entry("F#", 6), Map.entry("GB", 6),
-            Map.entry("G", 7), Map.entry("G#", 8), Map.entry("AB", 8),
-            Map.entry("A", 9), Map.entry("A#", 10), Map.entry("BB", 10),
-            Map.entry("B", 11), Map.entry("CB", 11)
-        );
-        Integer pc = m.get(n);
+        String trimmed = raw.trim();
+        Matcher m = NOTE_TOKEN_PATTERN.matcher(trimmed);
+        if (!m.matches()) {
+            throw new IllegalArgumentException("Unknown note: " + raw);
+        }
+        return m;
+    }
+
+    private static String normalizeAccidental(String acc) {
+        if (acc == null || acc.isEmpty() || "\u266E".equals(acc)) {
+            return "";
+        }
+        if ("#".equals(acc) || "\u266F".equals(acc)) {
+            return "#";
+        }
+        return "b";
+    }
+
+    public static String normalizePitchClassName(String raw) {
+        Matcher m = matchNoteToken(raw);
+        String letter = m.group(1).toUpperCase(Locale.ROOT);
+        String acc = normalizeAccidental(m.group(2));
+        return letter + acc;
+    }
+
+    public static String normalizeNoteDisplay(String raw) {
+        Matcher m = matchNoteToken(raw);
+        String letter = m.group(1).toUpperCase(Locale.ROOT);
+        String acc = normalizeAccidental(m.group(2));
+        String octave = m.group(3) != null ? m.group(3) : "";
+        return letter + acc + octave;
+    }
+
+    public static int noteToPc(String raw) {
+        String key = normalizePitchClassName(raw).toUpperCase(Locale.ROOT);
+        Integer pc = NOTE_PC_MAP.get(key);
         if (pc == null) {
             throw new IllegalArgumentException("Unknown note: " + raw);
         }
@@ -306,10 +948,14 @@ public class CinematicEngineCore {
 
         Set<String> usedKnown = knownFingerprints != null ? new HashSet<>(knownFingerprints) : new HashSet<>();
         Set<String> usedLeadsInBatch = new HashSet<>();
+        List<CompositionIdentityAnalyzer.FeatureProfile> acceptedProfiles = new ArrayList<>(config.melodiesToGenerate);
 
         int created = 0;
         int attempts = 0;
+        int nearDupRetries = 0;
         int maxAttempts = Math.max(3000, config.melodiesToGenerate * 400);
+        int maxNearDupRetries = Math.max(60, config.melodiesToGenerate * 12);
+        int closePairCount = 0;
 
         while (created < config.melodiesToGenerate && attempts < maxAttempts) {
             attempts++;
@@ -321,198 +967,768 @@ public class CinematicEngineCore {
             if (usedKnown.contains(c.fingerprint) || usedKnown.contains(fpHash)) {
                 continue;
             }
-            if (!usedLeadsInBatch.add(leadKey)) {
+            if (usedLeadsInBatch.contains(leadKey)) {
                 continue;
             }
+
+            CompositionIdentityAnalyzer.FeatureProfile prof = CompositionIdentityAnalyzer.extractProfile(c, config);
+            double maxSimilarity = 0.0;
+            int mostSimilarIdx = -1;
+            for (int i = 0; i < acceptedProfiles.size(); i++) {
+                double sim = CompositionIdentityAnalyzer.computeSimilarity(prof, acceptedProfiles.get(i));
+                if (sim > maxSimilarity) {
+                    maxSimilarity = sim;
+                    mostSimilarIdx = i;
+                }
+            }
+
+            if (maxSimilarity >= CompositionIdentityAnalyzer.NEAR_DUPLICATE_THRESHOLD
+                    && nearDupRetries < maxNearDupRetries
+                    && attempts < (maxAttempts * 3) / 4) {
+                nearDupRetries++;
+                result.nearDuplicatesRejected++;
+                continue;
+            }
+
+            usedLeadsInBatch.add(leadKey);
             usedKnown.add(c.fingerprint);
             usedKnown.add(fpHash);
+            acceptedProfiles.add(prof);
 
             result.compositions.add(c);
             created++;
+
+            if (mostSimilarIdx >= 0 && maxSimilarity >= CompositionIdentityAnalyzer.CLOSE_SIMILARITY_THRESHOLD) {
+                closePairCount++;
+                if (result.closeSimilarityWarnings.size() < 5) {
+                    result.closeSimilarityWarnings.add(
+                        "Variation #" + created + " closely resembles #" + (mostSimilarIdx + 1)
+                            + " (" + Math.round(maxSimilarity * 100) + "% shared musical traits)"
+                    );
+                }
+            }
             if (listener != null) {
                 listener.onProgress(created, config.melodiesToGenerate, c);
             }
         }
         result.created = created;
         result.exhausted = created < config.melodiesToGenerate;
+        if (created <= 1) {
+            result.similaritySummary = "Single variation generated.";
+        } else if (closePairCount == 0 && result.nearDuplicatesRejected == 0) {
+            result.similaritySummary = created + " diverse variations with distinct melodic contours and harmonies.";
+        } else if (closePairCount > 0) {
+            result.similaritySummary = created + " variations generated (" + closePairCount
+                + " closely related pair" + (closePairCount == 1 ? "" : "s")
+                + " kept to preserve your constraints; " + result.nearDuplicatesRejected + " near-duplicate"
+                + (result.nearDuplicatesRejected == 1 ? "" : "s") + " filtered).";
+        } else {
+            result.similaritySummary = created + " diverse variations (" + result.nearDuplicatesRejected
+                + " near-duplicate" + (result.nearDuplicatesRejected == 1 ? "" : "s") + " filtered).";
+        }
         return result;
     }
 
-    // ---------------- COMPOSITION / MOTIF ----------------
+    // ---------------- COMPOSITION / HARMONY / MOTIF ----------------
 
     public Composition compose() {
         Composition c = new Composition();
         assignMusicalProfile(c);
+        c.sections = buildSectionsForComposition(config.bars);
+        buildHarmonicPlan(c);
 
+        ArrangementArchetype archetype = parseEnumOrDefault(c.archetype, ArrangementArchetype.SYMPHONIC_SWELL);
         RhythmProfile rhythmProfile = RhythmProfile.valueOf(c.rhythmProfile);
         ContourProfile contourProfile = ContourProfile.valueOf(c.contourProfile);
 
-        // Choose bar-0 rhythm; when motif is enabled try to accommodate motifLength comfortably
-        int[] firstRhythm = chooseFirstBarRhythm(rhythmProfile);
-        List<NoteEvent> seedBar = new ArrayList<>();
-        int registerAnchor = chooseRegisterAnchor(contourProfile);
-        int previous = nearestTonic(registerAnchor);
-
-        for (int i = 0; i < firstRhythm.length; i++) {
-            int p = chooseLeadPitch(previous, false, 0, contourProfile, registerAnchor);
-            int vel = moodVelocity() + rng.nextInt(11) - 5;
-            seedBar.add(new NoteEvent(p, firstRhythm[i], clamp(vel, 48, 112)));
-            c.motif.add(p);
-            previous = p;
+        List<DiatonicChord> barChords = new ArrayList<>(config.bars);
+        for (int b = 0; b < config.bars; b++) {
+            barChords.add(chordInfoForBar(c, b));
         }
 
-        if (config.motifEnabled && c.motif.size() > config.motifLength) {
-            c.motif = new ArrayList<>(c.motif.subList(0, config.motifLength));
-        }
+        MotifSentenceEngine.MelodyOutput melody = MotifSentenceEngine.composeMelodyBars(
+            config,
+            barChords,
+            c.sections,
+            melodyPool,
+            tonic,
+            pitchClasses.length,
+            archetype,
+            rhythmProfile,
+            contourProfile,
+            moodVelocity(),
+            moodAscendingWeight(),
+            moodDescendingWeight(),
+            rng
+        );
 
-        MotifTransform[] barTransforms = buildBarTransformPlan();
-
-        for (int bar = 0; bar < config.bars; bar++) {
-            if (bar == 0) {
-                c.bars.add(seedBar);
-                continue;
-            }
-
-            boolean isFinalBar = (bar == config.bars - 1);
-            boolean isMidPhraseEnd = !isFinalBar && ((bar + 1) % 4 == 0);
-            int[] rhythm = chooseRhythmForBar(rhythmProfile, bar, isMidPhraseEnd, isFinalBar);
-
-            List<NoteEvent> events = new ArrayList<>();
-            previous = lastSoundingPitch(c.bars.get(bar - 1), nearestTonic(registerAnchor));
-            MotifTransform transform = barTransforms[bar];
-            int transposeShift = chooseBarTransposeShift(transform);
-
-            for (int i = 0; i < rhythm.length; i++) {
-                boolean isLastEventInBar = (i == rhythm.length - 1);
-                boolean isPenultimateFinal = isFinalBar && rhythm.length >= 2 && (i == rhythm.length - 2);
-                int pitch;
-
-                if (config.motifEnabled && !c.motif.isEmpty()) {
-                    pitch = motifPitch(c, bar, i, previous, transform, transposeShift, contourProfile, registerAnchor);
-                } else {
-                    pitch = chooseLeadPitch(previous, isFinalBar || isMidPhraseEnd, bar, contourProfile, registerAnchor);
-                }
-
-                // Extend motif up to requested motifLength if bar 0 had fewer notes
-                if (config.motifEnabled && c.motif.size() < config.motifLength) {
-                    c.motif.add(pitch);
-                }
-
-                // Phrase-ending shaping:
-                if (isPenultimateFinal) {
-                    int targetTonic = nearestTonic(previous);
-                    pitch = chooseCadentialApproachPitch(previous, targetTonic);
-                } else if (isFinalBar && isLastEventInBar) {
-                    pitch = nearestTonic(previous);
-                } else if (isMidPhraseEnd && isLastEventInBar) {
-                    pitch = chooseHalfCadencePitch(c, bar, previous);
-                }
-
-                boolean restAllowed = bar > 0 && !isFinalBar && !(isMidPhraseEnd && isLastEventInBar);
-                boolean rest = restAllowed && rng.nextDouble() < moodRestProbabilityForProfile(rhythmProfile);
-                if (rest) {
-                    events.add(new NoteEvent(-1, rhythm[i], 0));
-                } else {
-                    double arcFactor = phraseArcFactor(bar, contourProfile);
-                    int velocity = (int) Math.round(moodVelocity() + arcFactor * 10 + rng.nextInt(9) - 4);
-                    if (isFinalBar && isLastEventInBar) {
-                        velocity = clamp(velocity - 4, 46, 108);
-                    }
-                    events.add(new NoteEvent(pitch, rhythm[i], clamp(velocity, 42, 118)));
-                    previous = pitch;
-                }
-            }
-            c.bars.add(events);
-        }
+        c.bars = melody.bars();
+        c.motif = melody.motifPitches();
+        c.motifCell = melody.motifCell();
+        c.phrasePlan = melody.phrasePlan();
         return c;
     }
 
+    private void buildHarmonicPlan(Composition c) {
+        int[] template = scaleProgressions.get(Math.floorMod(c.progressionIndex, scaleProgressions.size()));
+        HarmonicStrategy hStrat = directionProfile.harmonicStrategy();
+        EndingStyle endStyle = directionProfile.endingStyle();
+        boolean sectionAwareActive = directionProfile.active();
+
+        int[] buildupTemplate = template;
+        int[] climaxTemplate = template;
+        if (sectionAwareActive && scaleProgressions.size() >= 2) {
+            int offset1 = 1 + Math.floorMod(c.progressionIndex + (int) composeSequence, Math.max(1, scaleProgressions.size() - 1));
+            buildupTemplate = scaleProgressions.get(Math.floorMod(c.progressionIndex + offset1, scaleProgressions.size()));
+            climaxTemplate = scaleProgressions.size() >= 3
+                ? scaleProgressions.get(Math.floorMod(c.progressionIndex + offset1 + 1, scaleProgressions.size()))
+                : buildupTemplate;
+        }
+
+        List<Integer> degrees = new ArrayList<>(config.bars);
+        for (int b = 0; b < config.bars; b++) {
+            int deg;
+            if (!sectionAwareActive) {
+                deg = template[Math.floorMod(b, template.length)];
+                // Occasional tasteful harmonic variation on phrase 2+ while staying diatonic (exact Phase 5)
+                if (b >= 4 && b < config.bars - 2 && (b % 4 == 2) && rng.nextDouble() < 0.35) {
+                    deg = chooseSubstituteDegree(deg);
+                }
+            } else {
+                SectionArcInfo sec = (c.sections != null && !c.sections.isEmpty())
+                    ? sectionForBar(c.sections, b + 1)
+                    : null;
+                SectionRole role = (sec != null) ? parseEnumOrDefault(sec.role, SectionRole.BUILDUP) : SectionRole.BUILDUP;
+                deg = switch (role) {
+                    case INTRO -> (hStrat == HarmonicStrategy.SUSPENSE_PEDAL && (b % 4 <= 1))
+                        ? 0
+                        : template[Math.floorMod(b, template.length)];
+                    case BUILDUP -> {
+                        int phraseIdx = b / 4;
+                        int stepInProg = b + ((config.bars > 8 && b >= config.bars / 2) ? 1 + (phraseIdx % 2) : 0);
+                        int d = buildupTemplate[Math.floorMod(stepInProg, buildupTemplate.length)];
+                        if (d == 0 && b % 4 == 1 && pitchClasses.length >= 4) {
+                            d = chooseSubstituteDegree(0);
+                        }
+                        yield d;
+                    }
+                    case CLIMAX -> {
+                        int stepInProg = b + ((config.bars > 8 && b >= config.bars / 2) ? 1 : 0);
+                        int d = climaxTemplate[Math.floorMod(stepInProg, climaxTemplate.length)];
+                        if ((hStrat == HarmonicStrategy.ANTHEMIC_LIFT || hStrat == HarmonicStrategy.TENSE_CHROMATIC_COLOR)
+                                && sec != null && b == sec.startBar - 1 && d == 0 && pitchClasses.length >= 4) {
+                            d = pickClimaxLiftDegree(hStrat);
+                        }
+                        yield d;
+                    }
+                    case RESOLUTION -> template[Math.floorMod(b, template.length)];
+                };
+            }
+            degrees.add(clamp(deg, 0, pitchClasses.length - 1));
+        }
+
+        // Half cadence at mid-phrase boundary (bar 3 in 8+ bar pieces)
+        if (config.bars >= 8) {
+            int halfCadenceBar = 3;
+            if (degrees.get(halfCadenceBar) == 0) {
+                degrees.set(halfCadenceBar, pickCadentialDegree(true));
+            }
+        }
+
+        if (!directionProfile.active()) {
+            // Exact Phase 5 authentic/modal cadence -> tonic resolution
+            if (config.bars >= 4) {
+                degrees.set(config.bars - 2, pickCadentialDegree(false));
+            }
+            degrees.set(config.bars - 1, 0);
+            c.barChordDegrees = degrees;
+            c.barChordQualities = List.of();
+        } else {
+            // B2 section-aware cadence & ending development
+            if (config.bars >= 4) {
+                if (endStyle == EndingStyle.PLAGAL_WARM) {
+                    int subDom = pickPlagalDegree();
+                    degrees.set(config.bars - 2, subDom >= 0 ? subDom : pickCadentialDegree(true));
+                } else if (endStyle == EndingStyle.UNRESOLVED_SUSPENSE) {
+                    degrees.set(config.bars - 2, chooseSubstituteDegree(0));
+                } else {
+                    degrees.set(config.bars - 2, pickCadentialDegree(false));
+                }
+            }
+
+            if (endStyle == EndingStyle.UNRESOLVED_SUSPENSE) {
+                int suspenseFinal = pickCadentialDegree(true);
+                degrees.set(config.bars - 1, suspenseFinal);
+            } else {
+                degrees.set(config.bars - 1, 0); // Always resolve final bar to tonic chord (degree 0)
+            }
+
+            c.barChordDegrees = degrees;
+            c.barChordQualities = buildSectionAwareChordQualities(c, degrees, hStrat, endStyle);
+        }
+    }
+
+    private List<String> buildSectionAwareChordQualities(
+            Composition c, List<Integer> degrees, HarmonicStrategy hStrat, EndingStyle endStyle) {
+        int bars = degrees.size();
+        List<String> qualities = new ArrayList<>(bars);
+        String mood = config.mood != null ? config.mood : "EMOTIONAL";
+        boolean darkOrSuspense = "DARK".equals(mood)
+            || hStrat == HarmonicStrategy.SUSPENSE_PEDAL
+            || hStrat == HarmonicStrategy.TENSE_CHROMATIC_COLOR;
+        boolean epicOrAnthemic = "EPIC".equals(mood) || hStrat == HarmonicStrategy.ANTHEMIC_LIFT;
+        boolean warmLyric = "SAD".equals(mood) || "ROMANTIC".equals(mood) || "EMOTIONAL".equals(mood) || "HOPEFUL".equals(mood);
+        int midBar = bars / 2;
+
+        for (int b = 0; b < bars; b++) {
+            DiatonicChord base = scaleChords[clamp(degrees.get(b), 0, scaleChords.length - 1)];
+            SectionArcInfo sec = (c.sections != null && !c.sections.isEmpty())
+                ? sectionForBar(c.sections, b + 1)
+                : null;
+            SectionRole role = (sec != null) ? parseEnumOrDefault(sec.role, SectionRole.BUILDUP) : SectionRole.BUILDUP;
+            boolean isFirst = (b == 0);
+            boolean isFinal = (b == bars - 1);
+            boolean isPenultimate = (b == bars - 2);
+            boolean secondHalf = (bars > 8 && b >= midBar);
+            ChordQuality chosen = base.quality;
+
+            if (isFirst) {
+                if (base.quality == ChordQuality.MAJOR && "HOPEFUL".equals(mood) && hasInterval(base.rootPc, 2) && rng.nextDouble() < 0.35) {
+                    chosen = ChordQuality.ADD9;
+                } else {
+                    chosen = base.quality; // Keep clear tonal root statement at bar 0
+                }
+            } else if (isFinal) {
+                if (endStyle == EndingStyle.UNRESOLVED_SUSPENSE) {
+                    if (base.quality == ChordQuality.DIMINISHED && hasInterval(base.rootPc, 10)) {
+                        chosen = ChordQuality.HALF_DIMINISHED;
+                    } else if ((base.quality == ChordQuality.MAJOR || base.quality == ChordQuality.MINOR) && hasInterval(base.rootPc, 5) && hasInterval(base.rootPc, 7)) {
+                        chosen = ChordQuality.SUS4;
+                    } else if (base.quality == ChordQuality.MAJOR && hasInterval(base.rootPc, 10)) {
+                        chosen = ChordQuality.DOMINANT_7;
+                    } else if (base.quality == ChordQuality.MINOR && hasInterval(base.rootPc, 10)) {
+                        chosen = ChordQuality.MINOR_7;
+                    }
+                } else if (endStyle == EndingStyle.PLAGAL_WARM && base.quality == ChordQuality.MAJOR && hasInterval(base.rootPc, 2) && rng.nextDouble() < 0.45) {
+                    chosen = ChordQuality.ADD9;
+                } else if (!darkOrSuspense && warmLyric && base.quality == ChordQuality.MAJOR && hasInterval(base.rootPc, 11) && scaleType == ScaleType.LYDIAN) {
+                    chosen = ChordQuality.MAJOR_7;
+                }
+            } else if (isPenultimate) {
+                int domPc = mod12(tonic + 7);
+                if (base.quality == ChordQuality.MAJOR && base.rootPc == domPc && hasInterval(base.rootPc, 10)) {
+                    chosen = ChordQuality.DOMINANT_7;
+                } else if (base.quality == ChordQuality.DIMINISHED && hasInterval(base.rootPc, 10)) {
+                    chosen = ChordQuality.HALF_DIMINISHED;
+                } else if (base.quality == ChordQuality.DIMINISHED && hasInterval(base.rootPc, 9)) {
+                    chosen = ChordQuality.DIMINISHED_7;
+                } else if (endStyle == EndingStyle.PLAGAL_WARM && hasInterval(base.rootPc, 9) && base.quality == ChordQuality.MAJOR) {
+                    chosen = ChordQuality.MAJOR_6;
+                } else if ((base.quality == ChordQuality.MAJOR || base.quality == ChordQuality.MINOR) && hasInterval(base.rootPc, 5) && hasInterval(base.rootPc, 7) && darkOrSuspense) {
+                    chosen = ChordQuality.SUS4;
+                }
+            } else {
+                // Selective harmonic coloration in interior sections; avoid making every chord a 7th
+                int slot = (b + c.progressionIndex) % 6;
+                if (base.quality == ChordQuality.DIMINISHED) {
+                    if (hasInterval(base.rootPc, 10) && (darkOrSuspense || role == SectionRole.BUILDUP || role == SectionRole.CLIMAX)) {
+                        chosen = ChordQuality.HALF_DIMINISHED;
+                    } else if (hasInterval(base.rootPc, 9) && (darkOrSuspense || scaleType == ScaleType.HARMONIC_MINOR)) {
+                        chosen = ChordQuality.DIMINISHED_7;
+                    }
+                } else if (base.quality == ChordQuality.MAJOR) {
+                    if (base.rootPc == mod12(tonic + 7) && hasInterval(base.rootPc, 10) && (role == SectionRole.BUILDUP || role == SectionRole.CLIMAX || b % 4 == 3)) {
+                        chosen = ChordQuality.DOMINANT_7;
+                    } else if (role == SectionRole.INTRO && hStrat == HarmonicStrategy.MODAL_DRIFT && hasInterval(base.rootPc, 2) && slot % 2 == 1) {
+                        chosen = ChordQuality.SUS2;
+                    } else if (warmLyric && !darkOrSuspense && (role == SectionRole.BUILDUP || role == SectionRole.RESOLUTION) && hasInterval(base.rootPc, 11) && slot == 1) {
+                        chosen = ChordQuality.MAJOR_7;
+                    } else if (!darkOrSuspense && hasInterval(base.rootPc, 9) && slot == 2 && (warmLyric || secondHalf)) {
+                        chosen = ChordQuality.MAJOR_6;
+                    } else if (hasInterval(base.rootPc, 2) && (slot == 4 || (epicOrAnthemic && role == SectionRole.BUILDUP && b % 2 == 1))) {
+                        chosen = ChordQuality.ADD9;
+                    } else if (hasInterval(base.rootPc, 5) && hasInterval(base.rootPc, 7) && (b % 4 == 3 || (darkOrSuspense && slot == 3))) {
+                        chosen = ChordQuality.SUS4;
+                    }
+                } else if (base.quality == ChordQuality.MINOR) {
+                    if (hasInterval(base.rootPc, 10) && (slot == 1 || slot == 4 || (secondHalf && b % 2 == 1))) {
+                        chosen = ChordQuality.MINOR_7;
+                    } else if (!darkOrSuspense && hasInterval(base.rootPc, 9) && slot == 2 && (scaleType == ScaleType.DORIAN || scaleType == ScaleType.MELODIC_MINOR)) {
+                        chosen = ChordQuality.MINOR_6;
+                    } else if (!darkOrSuspense && hasInterval(base.rootPc, 2) && role != SectionRole.CLIMAX && slot == 5) {
+                        chosen = ChordQuality.MINOR_ADD9;
+                    } else if (hasInterval(base.rootPc, 2) && (hStrat == HarmonicStrategy.MODAL_DRIFT || role == SectionRole.INTRO) && slot == 3) {
+                        chosen = ChordQuality.SUS2;
+                    } else if (hasInterval(base.rootPc, 5) && hasInterval(base.rootPc, 7) && darkOrSuspense && b % 4 == 3) {
+                        chosen = ChordQuality.SUS4;
+                    }
+                }
+            }
+            qualities.add(applyChordColour(base, chosen).quality.name());
+        }
+        return qualities;
+    }
+
+    private DiatonicChord applyChordColour(DiatonicChord base, ChordQuality targetQuality) {
+        if (targetQuality == null || targetQuality == base.quality) {
+            return base;
+        }
+        int r = base.rootPc;
+        int th = base.thirdPc;
+        int f = base.fifthPc;
+        int ext = -1;
+        ChordQuality finalQual = base.quality;
+
+        switch (targetQuality) {
+            case SUS2 -> {
+                if ((base.quality == ChordQuality.MAJOR || base.quality == ChordQuality.MINOR)
+                        && hasInterval(r, 2) && hasInterval(r, 7)) {
+                    th = mod12(r + 2);
+                    f = mod12(r + 7);
+                    finalQual = ChordQuality.SUS2;
+                }
+            }
+            case SUS4 -> {
+                if ((base.quality == ChordQuality.MAJOR || base.quality == ChordQuality.MINOR)
+                        && hasInterval(r, 5) && hasInterval(r, 7)) {
+                    th = mod12(r + 5);
+                    f = mod12(r + 7);
+                    finalQual = ChordQuality.SUS4;
+                }
+            }
+            case ADD9 -> {
+                if (base.quality == ChordQuality.MAJOR && hasInterval(r, 2)) {
+                    ext = mod12(r + 2);
+                    finalQual = ChordQuality.ADD9;
+                } else if (base.quality == ChordQuality.MINOR && hasInterval(r, 2)) {
+                    ext = mod12(r + 2);
+                    finalQual = ChordQuality.MINOR_ADD9;
+                }
+            }
+            case MINOR_ADD9 -> {
+                if (base.quality == ChordQuality.MINOR && hasInterval(r, 2)) {
+                    ext = mod12(r + 2);
+                    finalQual = ChordQuality.MINOR_ADD9;
+                }
+            }
+            case MAJOR_6 -> {
+                if (base.quality == ChordQuality.MAJOR && hasInterval(r, 9)) {
+                    ext = mod12(r + 9);
+                    finalQual = ChordQuality.MAJOR_6;
+                } else if (base.quality == ChordQuality.MINOR && hasInterval(r, 9)) {
+                    ext = mod12(r + 9);
+                    finalQual = ChordQuality.MINOR_6;
+                }
+            }
+            case MINOR_6 -> {
+                if (base.quality == ChordQuality.MINOR && hasInterval(r, 9)) {
+                    ext = mod12(r + 9);
+                    finalQual = ChordQuality.MINOR_6;
+                }
+            }
+            case MAJOR_7 -> {
+                if (base.quality == ChordQuality.MAJOR && hasInterval(r, 11)) {
+                    ext = mod12(r + 11);
+                    finalQual = ChordQuality.MAJOR_7;
+                }
+            }
+            case MINOR_7 -> {
+                if (base.quality == ChordQuality.MINOR && hasInterval(r, 10)) {
+                    ext = mod12(r + 10);
+                    finalQual = ChordQuality.MINOR_7;
+                }
+            }
+            case DOMINANT_7 -> {
+                if (base.quality == ChordQuality.MAJOR && hasInterval(r, 10)) {
+                    ext = mod12(r + 10);
+                    finalQual = ChordQuality.DOMINANT_7;
+                }
+            }
+            case HALF_DIMINISHED -> {
+                if (base.quality == ChordQuality.DIMINISHED && hasInterval(r, 10)) {
+                    ext = mod12(r + 10);
+                    finalQual = ChordQuality.HALF_DIMINISHED;
+                }
+            }
+            case DIMINISHED_7 -> {
+                if (base.quality == ChordQuality.DIMINISHED && hasInterval(r, 9)) {
+                    ext = mod12(r + 9);
+                    finalQual = ChordQuality.DIMINISHED_7;
+                }
+            }
+            default -> {
+                return base;
+            }
+        }
+        if (finalQual == base.quality) {
+            return base;
+        }
+        String symbol = pcToName(r) + finalQual.suffix();
+        String roman = buildRomanNumeral(r, finalQual);
+        return new DiatonicChord(base.degreeIndex, r, th, f, ext, finalQual, symbol, roman);
+    }
+
+    private int pickPlagalDegree() {
+        int pc = mod12(tonic + 5);
+        for (DiatonicChord ch : scaleChords) {
+            if (ch.rootPc == pc && ch.quality != ChordQuality.DIMINISHED) return ch.degreeIndex;
+        }
+        return -1;
+    }
+
+    private int pickClimaxLiftDegree(HarmonicStrategy strat) {
+        int[] intervals = (strat == HarmonicStrategy.TENSE_CHROMATIC_COLOR)
+            ? new int[]{1, 8, 7, 5}
+            : new int[]{8, 5, 7, 3};
+        for (int semitones : intervals) {
+            int pc = mod12(tonic + semitones);
+            for (DiatonicChord ch : scaleChords) {
+                if (ch.rootPc == pc && ch.degreeIndex != 0 && ch.quality != ChordQuality.DIMINISHED) {
+                    return ch.degreeIndex;
+                }
+            }
+        }
+        return pickCadentialDegree(true);
+    }
+
+    private int chooseSubstituteDegree(int originalDeg) {
+        List<Integer> candidates = new ArrayList<>();
+        for (DiatonicChord ch : scaleChords) {
+            if (ch.degreeIndex != originalDeg
+                    && (ch.quality == ChordQuality.MAJOR || ch.quality == ChordQuality.MINOR)) {
+                candidates.add(ch.degreeIndex);
+            }
+        }
+        return candidates.isEmpty() ? originalDeg : candidates.get(rng.nextInt(candidates.size()));
+    }
+
+    private int pickCadentialDegree(boolean allowSubdominant) {
+        List<Integer> preferred = new ArrayList<>();
+        // Dominant (V / v) when non-diminished
+        addDegreeIfMatch(preferred, 7, false);
+        // Phrygian Neapolitan (bII) or Lydian supertonic (II)
+        if (scaleType == ScaleType.PHRYGIAN) addDegreeIfMatch(preferred, 1, false);
+        if (scaleType == ScaleType.LYDIAN) addDegreeIfMatch(preferred, 2, false);
+        // Subtonic / leading-tone (VII / vii) in minor/modal scales
+        addDegreeIfMatch(preferred, 10, false);
+        // Plagal subdominant (IV / iv)
+        if (allowSubdominant || preferred.isEmpty() || scaleType == ScaleType.DORIAN || rng.nextDouble() < 0.25) {
+            addDegreeIfMatch(preferred, 5, false);
+        }
+        if (preferred.isEmpty()) {
+            // Fallback to any non-tonic triad (including diminished/sus if pool is very small)
+            for (DiatonicChord ch : scaleChords) {
+                if (ch.degreeIndex != 0 && ch.quality != ChordQuality.DYAD
+                        && ch.quality != ChordQuality.MAJOR_NO5 && ch.quality != ChordQuality.MINOR_NO5) {
+                    preferred.add(ch.degreeIndex);
+                }
+            }
+        }
+        if (preferred.isEmpty()) {
+            return pitchClasses.length > 1 ? 1 : 0;
+        }
+        return preferred.get(rng.nextInt(preferred.size()));
+    }
+
+    private void addDegreeIfMatch(List<Integer> target, int semitonesFromTonic, boolean allowDiminished) {
+        int pc = mod12(tonic + semitonesFromTonic);
+        for (DiatonicChord ch : scaleChords) {
+            if (ch.rootPc == pc && (allowDiminished || ch.quality != ChordQuality.DIMINISHED)) {
+                target.add(ch.degreeIndex);
+            }
+        }
+    }
+
     private void assignMusicalProfile(Composition c) {
-        RhythmProfile[] rhythmChoices = switch (config.mood) {
-            case "SAD" -> new RhythmProfile[]{RhythmProfile.LYRICAL, RhythmProfile.SPACIOUS, RhythmProfile.FLOWING};
-            case "ROMANTIC" -> new RhythmProfile[]{RhythmProfile.LYRICAL, RhythmProfile.FLOWING, RhythmProfile.SPACIOUS};
-            case "EMOTIONAL" -> new RhythmProfile[]{RhythmProfile.LYRICAL, RhythmProfile.FLOWING, RhythmProfile.SYNCOPATED, RhythmProfile.SPACIOUS};
-            case "DARK" -> new RhythmProfile[]{RhythmProfile.SYNCOPATED, RhythmProfile.DRIVING, RhythmProfile.SPACIOUS};
-            case "HOPEFUL" -> new RhythmProfile[]{RhythmProfile.FLOWING, RhythmProfile.LYRICAL, RhythmProfile.SYNCOPATED};
-            case "EPIC" -> new RhythmProfile[]{RhythmProfile.DRIVING, RhythmProfile.SYNCOPATED, RhythmProfile.FLOWING};
-            default -> RhythmProfile.values();
+        ArrangementArchetype chosenArchetype = chooseArchetype();
+        c.archetype = chosenArchetype.name();
+
+        RhythmProfile[] rhythmChoices = switch (chosenArchetype) {
+            case INTIMATE_SOLO_BUILD -> new RhythmProfile[]{RhythmProfile.LYRICAL, RhythmProfile.SPACIOUS};
+            case SYMPHONIC_SWELL -> new RhythmProfile[]{RhythmProfile.LYRICAL, RhythmProfile.FLOWING};
+            case DRIVING_OSTINATO -> new RhythmProfile[]{RhythmProfile.DRIVING, RhythmProfile.SYNCOPATED};
+            case AMBIENT_DRIFT -> new RhythmProfile[]{RhythmProfile.SPACIOUS, RhythmProfile.LYRICAL};
+            case CALL_AND_RESPONSE -> new RhythmProfile[]{RhythmProfile.FLOWING, RhythmProfile.SYNCOPATED, RhythmProfile.LYRICAL};
         };
-        c.rhythmProfile = rhythmChoices[rng.nextInt(rhythmChoices.length)].name();
+        RhythmProfile chosenRhythm = parseNullableEnum(config.rhythmProfileHint, RhythmProfile.class);
+        c.rhythmProfile = (chosenRhythm != null ? chosenRhythm : rhythmChoices[rng.nextInt(rhythmChoices.length)]).name();
 
-        ContourProfile[] contours = ContourProfile.values();
-        c.contourProfile = contours[rng.nextInt(contours.length)].name();
+        ContourProfile[] contourChoices = switch (chosenArchetype) {
+            case INTIMATE_SOLO_BUILD, SYMPHONIC_SWELL -> new ContourProfile[]{ContourProfile.ARCH, ContourProfile.CLIMAX_LATE, ContourProfile.ASCENDING};
+            case DRIVING_OSTINATO -> new ContourProfile[]{ContourProfile.CLIMAX_LATE, ContourProfile.WAVE, ContourProfile.ASCENDING};
+            case AMBIENT_DRIFT -> new ContourProfile[]{ContourProfile.WAVE, ContourProfile.ARCH, ContourProfile.DESCENDING};
+            case CALL_AND_RESPONSE -> new ContourProfile[]{ContourProfile.ARCH, ContourProfile.WAVE, ContourProfile.CLIMAX_LATE};
+        };
+        ContourProfile chosenContour = parseNullableEnum(config.contourProfileHint, ContourProfile.class);
+        c.contourProfile = (chosenContour != null ? chosenContour : contourChoices[rng.nextInt(contourChoices.length)]).name();
 
-        c.progressionIndex = rng.nextInt(CHORD_PROGRESSIONS.length);
+        c.progressionIndex = rng.nextInt(Math.max(1, scaleProgressions.size()));
 
-        StringsMode[] sModes = StringsMode.values();
-        c.stringsMode = sModes[rng.nextInt(sModes.length)].name();
-        int[] entryChoices = config.bars >= 6 ? new int[]{0, 1, 2} : new int[]{0, 1};
-        c.stringsEntryBar = entryChoices[rng.nextInt(entryChoices.length)];
-
-        CelloMode[] cModes = CelloMode.values();
-        c.celloMode = cModes[rng.nextInt(cModes.length)].name();
-
-        PadMode[] pModes = PadMode.values();
-        c.padMode = pModes[rng.nextInt(pModes.length)].name();
-
-        BassMode[] bModes = BassMode.values();
-        c.bassMode = bModes[rng.nextInt(bModes.length)].name();
+        // Orchestration randomness uses a deterministic derived seed isolated from the melody RNG stream.
+        c.orchestrationSeed = OrchestrationIntelligenceEngine.deriveOrchestrationSeed(
+            baseSeed, composeSequence++, c.archetype, config.bars, c.progressionIndex
+        );
+        OrchestrationIntelligenceEngine.ProfileModeDefaults orchModes =
+            OrchestrationIntelligenceEngine.selectProfileModes(
+                chosenArchetype, config.bars, new Random(c.orchestrationSeed)
+            );
+        c.stringsMode = orchModes.stringsMode().name();
+        c.stringsEntryBar = orchModes.stringsEntryBar();
+        c.celloMode = orchModes.celloMode().name();
+        c.padMode = orchModes.padMode().name();
+        c.bassMode = orchModes.bassMode().name();
 
         List<String> summaryParts = new ArrayList<>();
+        summaryParts.add(chosenArchetype.displayName());
+        summaryParts.add(pcToName(tonic) + " " + scaleType.displayName());
         summaryParts.add("Rhythm: " + formatEnumLabel(c.rhythmProfile));
-        summaryParts.add("Contour: " + formatEnumLabel(c.contourProfile));
-        if (config.addStrings) summaryParts.add("Strings: " + formatEnumLabel(c.stringsMode) + " (Bar " + (c.stringsEntryBar + 1) + "+)");
+        if (config.addStrings) summaryParts.add("Strings: " + formatEnumLabel(c.stringsMode));
         if (config.addCello) summaryParts.add("Cello: " + formatEnumLabel(c.celloMode));
         if (config.addPads) summaryParts.add("Pad: " + formatEnumLabel(c.padMode));
         if (config.addBass) summaryParts.add("Bass: " + formatEnumLabel(c.bassMode));
         c.orchestrationSummary = String.join(" • ", summaryParts);
     }
 
-    private MotifTransform[] buildBarTransformPlan() {
+    private ArrangementArchetype chooseArchetype() {
+        if (config.archetype != null && !config.archetype.isBlank()
+                && !"AUTO".equalsIgnoreCase(config.archetype.trim())) {
+            try {
+                return ArrangementArchetype.valueOf(config.archetype.trim().toUpperCase(Locale.ROOT));
+            } catch (IllegalArgumentException ignored) {
+                // Fall back to mood-based selection
+            }
+        }
+        ArrangementArchetype[] pool = switch (config.mood) {
+            case "SAD" -> new ArrangementArchetype[]{
+                ArrangementArchetype.INTIMATE_SOLO_BUILD,
+                ArrangementArchetype.AMBIENT_DRIFT,
+                ArrangementArchetype.SYMPHONIC_SWELL,
+                ArrangementArchetype.CALL_AND_RESPONSE
+            };
+            case "ROMANTIC" -> new ArrangementArchetype[]{
+                ArrangementArchetype.INTIMATE_SOLO_BUILD,
+                ArrangementArchetype.SYMPHONIC_SWELL,
+                ArrangementArchetype.CALL_AND_RESPONSE,
+                ArrangementArchetype.AMBIENT_DRIFT
+            };
+            case "DARK" -> new ArrangementArchetype[]{
+                ArrangementArchetype.DRIVING_OSTINATO,
+                ArrangementArchetype.AMBIENT_DRIFT,
+                ArrangementArchetype.INTIMATE_SOLO_BUILD,
+                ArrangementArchetype.SYMPHONIC_SWELL
+            };
+            case "EPIC" -> new ArrangementArchetype[]{
+                ArrangementArchetype.SYMPHONIC_SWELL,
+                ArrangementArchetype.DRIVING_OSTINATO,
+                ArrangementArchetype.CALL_AND_RESPONSE,
+                ArrangementArchetype.INTIMATE_SOLO_BUILD
+            };
+            default -> ArrangementArchetype.values();
+        };
+        return pool[rng.nextInt(pool.length)];
+    }
+
+    private List<SectionArcInfo> buildSectionsForComposition(int bars) {
+        if (config.sectionHints != null && !config.sectionHints.isEmpty() && bars >= 4) {
+            List<SectionArcInfo> custom = new ArrayList<>();
+            int coveredUntil = 0;
+            for (SectionHint hint : config.sectionHints) {
+                int sBar = clamp(hint.startBar, 1, bars);
+                int eBar = clamp(hint.endBar, sBar, bars);
+                if (sBar > coveredUntil + 1) sBar = coveredUntil + 1;
+                if (sBar <= coveredUntil) continue;
+                SectionArcInfo info = new SectionArcInfo();
+                info.sectionName = hint.sectionName != null ? hint.sectionName : inferRoleFromName(hint.sectionName, sBar, bars).name();
+                info.role = inferRoleFromName(info.sectionName, sBar, bars).name();
+                info.startBar = sBar;
+                info.endBar = eBar;
+                info.targetEnergy = clamp(hint.targetEnergy, 15, 100);
+                info.dynamicMarking = hint.dynamicMarking != null ? hint.dynamicMarking : "mf";
+                custom.add(info);
+                coveredUntil = eBar;
+                if (coveredUntil >= bars) break;
+            }
+            if (!custom.isEmpty() && coveredUntil == bars) {
+                return custom;
+            }
+        }
+
+        if (bars == 4) {
+            return List.of(
+                makeSection("Intro", SectionRole.INTRO, 1, 1, 35, "pp -> mp"),
+                makeSection("Buildup", SectionRole.BUILDUP, 2, 2, 65, "mp -> mf"),
+                makeSection("Climax", SectionRole.CLIMAX, 3, 3, 92, "f -> ff"),
+                makeSection("Resolution", SectionRole.RESOLUTION, 4, 4, 35, "mp -> pp")
+            );
+        }
+
+        int introEnd = Math.max(1, bars / 4);
+        int buildupEnd = Math.max(introEnd + 1, (bars * 5) / 8);
+        int climaxEnd = Math.max(buildupEnd + 1, bars - Math.max(1, bars / 4));
+        if (climaxEnd >= bars) climaxEnd = bars - 1;
+        if (buildupEnd >= climaxEnd) buildupEnd = Math.max(introEnd + 1, climaxEnd - 1);
+
+        boolean intense = "EPIC".equals(config.mood) || "DARK".equals(config.mood);
+        return List.of(
+            makeSection("Intro", SectionRole.INTRO, 1, introEnd, intense ? 42 : 32, "pp -> mp"),
+            makeSection("Buildup", SectionRole.BUILDUP, introEnd + 1, buildupEnd, intense ? 72 : 64, "mp -> mf"),
+            makeSection("Climax", SectionRole.CLIMAX, buildupEnd + 1, climaxEnd, intense ? 96 : 88, intense ? "ff" : "f"),
+            makeSection("Resolution", SectionRole.RESOLUTION, climaxEnd + 1, bars, 34, "p -> pp")
+        );
+    }
+
+    private SectionArcInfo makeSection(
+            String name, SectionRole role, int startBar, int endBar, int energy, String dyn) {
+        SectionArcInfo info = new SectionArcInfo();
+        info.sectionName = name;
+        info.role = role.name();
+        info.startBar = startBar;
+        info.endBar = endBar;
+        info.targetEnergy = energy;
+        info.dynamicMarking = dyn;
+        return info;
+    }
+
+    private SectionRole inferRoleFromName(String name, int startBar, int totalBars) {
+        if (name != null) {
+            String lower = name.toLowerCase(Locale.ROOT);
+            if (lower.contains("intro") || lower.contains("open") || lower.contains("statement")) return SectionRole.INTRO;
+            if (lower.contains("build") || lower.contains("rise") || lower.contains("develop")) return SectionRole.BUILDUP;
+            if (lower.contains("climax") || lower.contains("peak") || lower.contains("surge")) return SectionRole.CLIMAX;
+            if (lower.contains("resolv") || (directionProfile.active() && lower.contains("resol"))
+                    || lower.contains("outro") || lower.contains("end") || lower.contains("release")) return SectionRole.RESOLUTION;
+        }
+        double ratio = (double) startBar / Math.max(1, totalBars);
+        if (ratio <= 0.25) return SectionRole.INTRO;
+        if (ratio <= 0.6) return SectionRole.BUILDUP;
+        if (ratio < 0.85) return SectionRole.CLIMAX;
+        return SectionRole.RESOLUTION;
+    }
+
+    private SectionArcInfo sectionForBar(List<SectionArcInfo> sections, int barOneBased) {
+        for (SectionArcInfo s : sections) {
+            if (barOneBased >= s.startBar && barOneBased <= s.endBar) {
+                return s;
+            }
+        }
+        return sections.get(sections.size() - 1);
+    }
+
+    public static <E extends Enum<E>> E parseNullableEnum(String raw, Class<E> enumType) {
+        if (raw == null || raw.isBlank() || "AUTO".equalsIgnoreCase(raw.trim())) {
+            return null;
+        }
+        try {
+            return Enum.valueOf(enumType, raw.trim().toUpperCase(Locale.ROOT));
+        } catch (IllegalArgumentException ex) {
+            return null;
+        }
+    }
+
+    public static double computeBarDynamicFactor(
+            int barZeroBased, SectionArcInfo sec, ArrangementArchetype archetype) {
+        return computeBarDynamicFactor(barZeroBased, sec, archetype, true);
+    }
+
+    public static double computeBarDynamicFactor(
+            int barZeroBased, SectionArcInfo sec, ArrangementArchetype archetype, boolean directionActive) {
+        SectionRole role = parseEnumOrDefault(sec.role, SectionRole.BUILDUP);
+        int span = Math.max(1, sec.endBar - sec.startBar + 1);
+        int offset = Math.max(0, (barZeroBased + 1) - sec.startBar);
+        double progress = span <= 1 ? 0.5 : (double) offset / (span - 1);
+
+        double base = switch (role) {
+            case INTRO -> 0.62 + progress * 0.12;        // pp -> mp (0.62 -> 0.74)
+            case BUILDUP -> 0.76 + progress * 0.22;      // crescendo mp -> f (0.76 -> 0.98)
+            case CLIMAX -> 1.06 + (1.0 - Math.abs(progress - 0.5)) * 0.12; // f -> ff peak (1.06 -> 1.18)
+            case RESOLUTION -> 0.86 - progress * 0.26;   // diminuendo mp -> pp (0.86 -> 0.60)
+        };
+        if (archetype == ArrangementArchetype.INTIMATE_SOLO_BUILD && role == SectionRole.INTRO) {
+            base -= 0.06;
+        } else if (archetype == ArrangementArchetype.DRIVING_OSTINATO && role == SectionRole.CLIMAX) {
+            base += 0.04;
+        }
+        if (!directionActive) {
+            return Math.max(0.54, Math.min(1.22, base));
+        }
+        if (sec.targetEnergy > 0) {
+            double neutral = switch (role) {
+                case INTRO -> 35.0;
+                case BUILDUP -> 65.0;
+                case CLIMAX -> 90.0;
+                case RESOLUTION -> 35.0;
+            };
+            double energyDelta = Math.max(-0.35, Math.min(0.35, (sec.targetEnergy - neutral) / 100.0));
+            base += energyDelta * 0.80;
+        }
+        return Math.max(0.46, Math.min(1.24, base));
+    }
+
+    private double computeBarDynamicFactor(
+            int barZeroBased, int totalBars, SectionArcInfo sec, ArrangementArchetype archetype) {
+        return computeBarDynamicFactor(barZeroBased, sec, archetype, directionProfile.active());
+    }
+
+    private int sectionRegisterOffset(SectionRole role, ArrangementArchetype archetype) {
+        int base = switch (role) {
+            case INTRO -> -3;
+            case BUILDUP -> 2;
+            case CLIMAX -> 6;
+            case RESOLUTION -> -1;
+        };
+        if (archetype == ArrangementArchetype.AMBIENT_DRIFT && role == SectionRole.CLIMAX) {
+            base += 2;
+        }
+        return base;
+    }
+
+    private double sectionRestProbability(RhythmProfile profile, SectionRole role, ArrangementArchetype archetype) {
+        double base = moodRestProbabilityForProfile(profile);
+        if (role == SectionRole.INTRO || role == SectionRole.RESOLUTION) {
+            base += 0.05;
+        } else if (role == SectionRole.CLIMAX) {
+            base *= 0.45;
+        }
+        if (archetype == ArrangementArchetype.AMBIENT_DRIFT) base += 0.04;
+        if (archetype == ArrangementArchetype.DRIVING_OSTINATO && role != SectionRole.RESOLUTION) base *= 0.4;
+        return Math.min(0.24, Math.max(0.01, base));
+    }
+
+    private MotifTransform[] buildBarTransformPlan(List<SectionArcInfo> sections) {
         MotifTransform[] plan = new MotifTransform[config.bars];
         plan[0] = MotifTransform.REPEAT;
 
-        MotifTransform[] pool;
-        if (config.motifVariation == 0) {
-            pool = new MotifTransform[]{
-                MotifTransform.REPEAT, MotifTransform.TRANSPOSE_UP, MotifTransform.TRANSPOSE_DOWN
-            };
-        } else if (config.motifVariation == 1) {
-            pool = new MotifTransform[]{
-                MotifTransform.REPEAT, MotifTransform.TRANSPOSE_UP, MotifTransform.TRANSPOSE_DOWN,
-                MotifTransform.SEQUENCE, MotifTransform.ORNAMENT, MotifTransform.INVERSION
-            };
-        } else {
-            pool = new MotifTransform[]{
-                MotifTransform.REPEAT, MotifTransform.TRANSPOSE_UP, MotifTransform.TRANSPOSE_DOWN,
-                MotifTransform.INVERSION, MotifTransform.RETROGRADE, MotifTransform.SEQUENCE,
-                MotifTransform.ORNAMENT, MotifTransform.CLIMAX
-            };
-        }
+        MotifTransform[] buildupPool = config.motifVariation == 0
+            ? new MotifTransform[]{MotifTransform.REPEAT, MotifTransform.TRANSPOSE_UP}
+            : new MotifTransform[]{MotifTransform.TRANSPOSE_UP, MotifTransform.SEQUENCE, MotifTransform.ORNAMENT, MotifTransform.INVERSION};
 
-        int climaxBar = Math.max(1, (config.bars * 2) / 3);
+        MotifTransform[] climaxPool = config.motifVariation == 0
+            ? new MotifTransform[]{MotifTransform.TRANSPOSE_UP, MotifTransform.CLIMAX}
+            : (config.motifVariation == 1
+                ? new MotifTransform[]{MotifTransform.CLIMAX, MotifTransform.SEQUENCE, MotifTransform.TRANSPOSE_UP}
+                : new MotifTransform[]{MotifTransform.CLIMAX, MotifTransform.INVERSION, MotifTransform.RETROGRADE, MotifTransform.SEQUENCE});
+
         for (int b = 1; b < config.bars; b++) {
-            if (b == config.bars - 1) {
-                plan[b] = rng.nextBoolean() ? MotifTransform.REPEAT : MotifTransform.TRANSPOSE_DOWN;
-            } else if (b == climaxBar && config.motifVariation >= 1) {
-                plan[b] = MotifTransform.CLIMAX;
-            } else if (b % 4 == 0 && rng.nextDouble() < 0.65) {
-                // Phrase return at bar 4, 8, etc.
-                plan[b] = rng.nextBoolean() ? MotifTransform.REPEAT : MotifTransform.TRANSPOSE_UP;
-            } else {
-                plan[b] = pool[rng.nextInt(pool.length)];
-            }
+            SectionArcInfo sec = sectionForBar(sections, b + 1);
+            SectionRole role = parseEnumOrDefault(sec.role, SectionRole.BUILDUP);
+            plan[b] = switch (role) {
+                case INTRO -> (config.motifVariation >= 1 && rng.nextDouble() < 0.35) ? MotifTransform.ORNAMENT : MotifTransform.REPEAT;
+                case BUILDUP -> buildupPool[rng.nextInt(buildupPool.length)];
+                case CLIMAX -> climaxPool[rng.nextInt(climaxPool.length)];
+                case RESOLUTION -> (b == config.bars - 1 || rng.nextBoolean()) ? MotifTransform.REPEAT : MotifTransform.TRANSPOSE_DOWN;
+            };
         }
         return plan;
     }
 
-    private int chooseBarTransposeShift(MotifTransform transform) {
+    private int chooseBarTransposeShift(MotifTransform transform, SectionRole role) {
         int maxStep = config.motifVariation == 0 ? 1 : (config.motifVariation == 1 ? 2 : 4);
+        int roleBoost = (role == SectionRole.CLIMAX) ? 1 : 0;
         return switch (transform) {
-            case TRANSPOSE_UP -> 1 + rng.nextInt(maxStep);
+            case TRANSPOSE_UP -> 1 + rng.nextInt(maxStep) + roleBoost;
             case TRANSPOSE_DOWN -> -(1 + rng.nextInt(maxStep));
-            case CLIMAX -> 2 + rng.nextInt(Math.max(1, maxStep));
-            case SEQUENCE -> (rng.nextBoolean() ? 1 : -1) * (1 + rng.nextInt(Math.max(1, maxStep)));
+            case CLIMAX -> 2 + rng.nextInt(Math.max(1, maxStep)) + roleBoost;
+            case SEQUENCE -> (role == SectionRole.RESOLUTION ? -1 : 1) * (1 + rng.nextInt(Math.max(1, maxStep)));
             default -> 0;
         };
     }
@@ -525,13 +1741,13 @@ public class CinematicEngineCore {
             MotifTransform transform,
             int transposeShift,
             ContourProfile contour,
-            int registerAnchor) {
+            int registerAnchor,
+            DiatonicChord barChord) {
 
         int mSize = c.motif.size();
-        int motifIdx = switch (transform) {
-            case RETROGRADE -> mSize - 1 - (eventIndex % mSize);
-            default -> eventIndex % mSize;
-        };
+        int motifIdx = (transform == MotifTransform.RETROGRADE)
+            ? mSize - 1 - (eventIndex % mSize)
+            : eventIndex % mSize;
         int base = c.motif.get(motifIdx);
         int pivot = c.motif.get(0);
 
@@ -551,7 +1767,6 @@ public class CinematicEngineCore {
             shiftSteps += rng.nextInt(3) - 1;
         }
 
-        // Subtle contour nudge
         if (config.motifVariation >= 1) {
             double arc = phraseArcFactor(bar, contour);
             if (arc > 0.65 && rng.nextDouble() < 0.35) shiftSteps += 1;
@@ -559,21 +1774,45 @@ public class CinematicEngineCore {
         }
 
         int p = moveInPool(base, shiftSteps);
+        // Align strong downbeat (event 0) to the bar's chord when within 1 scale step
+        if (eventIndex == 0 && !barChord.containsPitchClass(p) && rng.nextDouble() < 0.65) {
+            p = nearestChordToneInPool(p, barChord, 5);
+        }
         if (Math.abs(p - previous) > 12 && rng.nextDouble() < 0.8) {
             p = nearestPoolPitch(previous + Integer.signum(p - previous) * 5);
         }
-        // Keep within comfortable lead bounds near registerAnchor
         if (Math.abs(p - registerAnchor) > 19) {
             p = nearestPoolPitch((p + registerAnchor) / 2);
         }
         return p;
     }
 
-    private int chooseRegisterAnchor(ContourProfile contour) {
-        return switch (contour) {
-            case ASCENDING -> 58 + rng.nextInt(5);   // start slightly lower to rise
-            case DESCENDING -> 68 + rng.nextInt(5);  // start higher to descend
-            default -> 60 + rng.nextInt(9);          // middle register C4-G#4
+    private int nearestChordToneInPool(int targetPitch, DiatonicChord chord, int maxSemitoneAdjust) {
+        int best = targetPitch;
+        int bestDist = Integer.MAX_VALUE;
+        for (int p : melodyPool) {
+            if (chord.containsPitchClass(p)) {
+                int dist = Math.abs(p - targetPitch);
+                if (dist <= maxSemitoneAdjust && dist < bestDist) {
+                    bestDist = dist;
+                    best = p;
+                }
+            }
+        }
+        return best;
+    }
+
+    private int chooseRegisterAnchor(ContourProfile contour, ArrangementArchetype archetype) {
+        int base = switch (contour) {
+            case ASCENDING -> 58 + rng.nextInt(5);
+            case DESCENDING -> 68 + rng.nextInt(5);
+            default -> 60 + rng.nextInt(9);
+        };
+        return switch (archetype) {
+            case INTIMATE_SOLO_BUILD -> base - 2;
+            case AMBIENT_DRIFT -> base + 2;
+            case DRIVING_OSTINATO -> clamp(base, 57, 66);
+            default -> base;
         };
     }
 
@@ -593,7 +1832,8 @@ public class CinematicEngineCore {
             boolean ending,
             int bar,
             ContourProfile contour,
-            int registerAnchor) {
+            int registerAnchor,
+            DiatonicChord barChord) {
         double[] weights = new double[melodyPool.length];
         double total = 0;
         double arc = phraseArcFactor(bar, contour);
@@ -612,6 +1852,7 @@ public class CinematicEngineCore {
             if (p > previous) w *= moodAscendingWeight();
             else if (p < previous) w *= moodDescendingWeight();
 
+            if (barChord != null && barChord.containsPitchClass(p)) w *= 1.65;
             if (Math.abs(p - targetCenter) <= 5) w *= 1.45;
             if (ending && (p % 12 == tonic)) w *= 7.5;
             if (p < 55 || p > 79) w *= 0.55;
@@ -631,25 +1872,25 @@ public class CinematicEngineCore {
     private int chooseCadentialApproachPitch(int previous, int targetTonic) {
         int tonicIdx = poolIndexOf(targetTonic);
         List<Integer> candidates = new ArrayList<>();
-        if (tonicIdx - 1 >= 0) candidates.add(melodyPool[tonicIdx - 1]); // leading / subtonic
-        if (tonicIdx + 1 < melodyPool.length) candidates.add(melodyPool[tonicIdx + 1]); // supertonic
-        if (tonicIdx - 2 >= 0) candidates.add(melodyPool[tonicIdx - 2]); // submediant/dominant
+        // Prefer scale degree 7 (below tonic) or scale degree 2 (above tonic) for authentic resolution
+        if (tonicIdx - 1 >= 0) candidates.add(melodyPool[tonicIdx - 1]);
+        if (tonicIdx + 1 < melodyPool.length) candidates.add(melodyPool[tonicIdx + 1]);
+        if (tonicIdx - 2 >= 0) candidates.add(melodyPool[tonicIdx - 2]);
         if (candidates.isEmpty()) return targetTonic;
 
-        // Prefer smooth approach from previous note
         candidates.sort(Comparator.comparingInt(p -> Math.abs(p - previous)));
         return candidates.get(rng.nextInt(Math.min(2, candidates.size())));
     }
 
     private int chooseHalfCadencePitch(Composition c, int bar, int previous) {
-        int[] chord = chordForBar(c, bar);
-        int thirdPc = chord[1];
-        int fifthPc = chord[2];
+        DiatonicChord chord = chordInfoForBar(c, bar);
+        int thirdPc = chord.thirdPc;
+        int fifthPc = chord.fifthPc;
         int best = nearestPoolPitch(previous);
         int bestDist = Integer.MAX_VALUE;
         for (int p : melodyPool) {
             int pc = Math.floorMod(p, 12);
-            if (pc == fifthPc || pc == thirdPc) {
+            if (pc == fifthPc || pc == thirdPc || pc == chord.rootPc) {
                 int dist = Math.abs(p - previous);
                 if (dist < bestDist) {
                     bestDist = dist;
@@ -660,13 +1901,19 @@ public class CinematicEngineCore {
         return best;
     }
 
-    private int[] chooseFirstBarRhythm(RhythmProfile profile) {
+    private int[] chooseFirstBarRhythm(RhythmProfile profile, ArrangementArchetype archetype) {
         if (!config.motifEnabled) {
-            return chooseRhythmForBar(profile, 0, false, false);
+            return chooseSectionRhythmForBar(profile, archetype, SectionRole.INTRO, 0, false, false);
         }
         List<int[]> candidates = new ArrayList<>();
-        for (int idx : preferredRhythmIndices(profile)) {
-            if (RHYTHMS[idx].length >= Math.min(config.motifLength, 6)) {
+        int[] introPool = switch (archetype) {
+            case DRIVING_OSTINATO -> new int[]{2, 4, 6, 12, 13};
+            case AMBIENT_DRIFT -> new int[]{3, 8, 9, 10, 17};
+            case INTIMATE_SOLO_BUILD -> new int[]{0, 3, 4, 9, 14};
+            default -> preferredRhythmIndices(profile);
+        };
+        for (int idx : introPool) {
+            if (RHYTHMS[idx].length >= Math.min(config.motifLength, 5)) {
                 candidates.add(RHYTHMS[idx]);
             }
         }
@@ -678,13 +1925,15 @@ public class CinematicEngineCore {
             }
         }
         if (candidates.isEmpty()) {
-            return chooseRhythmForBar(profile, 0, false, false);
+            return chooseSectionRhythmForBar(profile, archetype, SectionRole.INTRO, 0, false, false);
         }
         return candidates.get(rng.nextInt(candidates.size())).clone();
     }
 
-    private int[] chooseRhythmForBar(
+    private int[] chooseSectionRhythmForBar(
             RhythmProfile profile,
+            ArrangementArchetype archetype,
+            SectionRole role,
             int bar,
             boolean isMidPhraseEnd,
             boolean isFinalBar) {
@@ -696,9 +1945,39 @@ public class CinematicEngineCore {
             int[] midPatterns = {9, 10, 11, 14, 17, 3};
             return RHYTHMS[midPatterns[rng.nextInt(midPatterns.length)]].clone();
         }
-        int[] preferred = preferredRhythmIndices(profile);
-        int idx = preferred[rng.nextInt(preferred.length)];
+
+        int[] pool = switch (role) {
+            case INTRO -> switch (archetype) {
+                case DRIVING_OSTINATO -> new int[]{0, 2, 4, 12};
+                case AMBIENT_DRIFT -> new int[]{10, 11, 17, 19, 3};
+                case CALL_AND_RESPONSE -> (bar % 2 == 0) ? new int[]{0, 4, 6} : new int[]{10, 11, 19};
+                default -> new int[]{0, 3, 8, 9, 10};
+            };
+            case BUILDUP -> switch (archetype) {
+                case DRIVING_OSTINATO -> new int[]{2, 5, 7, 12, 13, 16};
+                case AMBIENT_DRIFT -> new int[]{3, 4, 8, 14, 15};
+                case CALL_AND_RESPONSE -> (bar % 2 == 0) ? new int[]{1, 6, 12, 16} : new int[]{9, 10, 14};
+                default -> preferredRhythmIndices(profile);
+            };
+            case CLIMAX -> switch (archetype) {
+                case DRIVING_OSTINATO -> new int[]{1, 7, 12, 13, 16, 18};
+                case SYMPHONIC_SWELL, INTIMATE_SOLO_BUILD -> new int[]{2, 4, 6, 7, 12, 16, 18};
+                case AMBIENT_DRIFT -> new int[]{4, 6, 14, 16, 17};
+                case CALL_AND_RESPONSE -> new int[]{1, 2, 7, 13, 16, 18};
+            };
+            case RESOLUTION -> new int[]{3, 9, 10, 11, 14, 17};
+        };
+
+        int idx = pool[rng.nextInt(pool.length)];
         return RHYTHMS[idx].clone();
+    }
+
+    private int[] chooseRhythmForBar(
+            RhythmProfile profile,
+            int bar,
+            boolean isMidPhraseEnd,
+            boolean isFinalBar) {
+        return chooseSectionRhythmForBar(profile, ArrangementArchetype.SYMPHONIC_SWELL, SectionRole.BUILDUP, bar, isMidPhraseEnd, isFinalBar);
     }
 
     private int[] preferredRhythmIndices(RhythmProfile profile) {
@@ -712,33 +1991,33 @@ public class CinematicEngineCore {
     }
 
     public int[] chordForBar(int bar) {
-        return chordForBar(2, bar);
+        return chordInfoForBar(null, bar).toTriadArray();
     }
 
     public int[] chordForBar(Composition c, int bar) {
-        if (c != null && config.bars > 0 && bar == config.bars - 1) {
-            // Final bar resolves cleanly to tonic harmony
-            return buildTriadFromRootIndex(0);
+        return chordInfoForBar(c, bar).toTriadArray();
+    }
+
+    public DiatonicChord chordInfoForBar(Composition c, int bar) {
+        if (c != null && c.barChordDegrees != null && bar >= 0 && bar < c.barChordDegrees.size()) {
+            int deg = Math.floorMod(c.barChordDegrees.get(bar), scaleChords.length);
+            DiatonicChord base = scaleChords[deg];
+            if (c.barChordQualities != null && bar < c.barChordQualities.size()) {
+                ChordQuality target = parseEnumOrDefault(c.barChordQualities.get(bar), base.quality);
+                return applyChordColour(base, target);
+            }
+            return base;
         }
-        int progIdx = c != null ? Math.floorMod(c.progressionIndex, CHORD_PROGRESSIONS.length) : 2;
-        return chordForBar(progIdx, bar);
+        if (c != null && config.bars > 0 && bar == config.bars - 1) {
+            return scaleChords[0];
+        }
+        int progIdx = c != null ? Math.floorMod(c.progressionIndex, scaleProgressions.size()) : 0;
+        int[] template = scaleProgressions.get(progIdx);
+        int deg = clamp(template[Math.floorMod(bar, template.length)], 0, scaleChords.length - 1);
+        return scaleChords[deg];
     }
 
-    private int[] chordForBar(int progressionIndex, int bar) {
-        int[] template = CHORD_PROGRESSIONS[Math.floorMod(progressionIndex, CHORD_PROGRESSIONS.length)];
-        int degree = template[Math.floorMod(bar, template.length)];
-        int rootIndex = Math.min(degree, pitchClasses.length - 1);
-        return buildTriadFromRootIndex(rootIndex);
-    }
-
-    private int[] buildTriadFromRootIndex(int rootIndex) {
-        int root = pitchClasses[Math.floorMod(rootIndex, pitchClasses.length)];
-        int third = pitchClasses[Math.floorMod(rootIndex + 2, pitchClasses.length)];
-        int fifth = pitchClasses[Math.floorMod(rootIndex + 4, pitchClasses.length)];
-        return new int[]{root, third, fifth};
-    }
-
-    // ---------------- ARRANGEMENT EXTRACTION (ALL 5 TRACKS) ----------------
+    // ---------------- ARRANGEMENT EXTRACTION & VOICE LEADING (ALL 5 TRACKS) ----------------
 
     public ArrangementData buildArrangementData(Composition c) {
         ArrangementData data = new ArrangementData();
@@ -749,220 +2028,91 @@ public class CinematicEngineCore {
             data.motifNoteNames.add(midiToNoteName(p));
         }
         data.orchestrationSummary = c.orchestrationSummary;
+        data.scaleName = scaleType.displayName();
+        data.tonicNoteName = pcToName(tonic);
 
-        data.chords = new ArrayList<>();
+        ArrangementArchetype archetype = parseEnumOrDefault(c.archetype, ArrangementArchetype.SYMPHONIC_SWELL);
+        data.archetype = archetype.name();
+        data.rhythmProfile = c.rhythmProfile;
+        data.contourProfile = c.contourProfile;
+
+        List<SectionArcInfo> sections = (c.sections != null && !c.sections.isEmpty())
+            ? copySections(c.sections)
+            : buildSectionsForComposition(c.bars.size());
+        data.sections = sections;
+
+        data.chords = new ArrayList<>(c.bars.size());
         data.notes = new ArrayList<>();
+        data.expressionEvents = new ArrayList<>();
+
+        List<DiatonicChord> barChords = new ArrayList<>(c.bars.size());
+        for (int b = 0; b < c.bars.size(); b++) {
+            DiatonicChord barChordObj = chordInfoForBar(c, b);
+            barChords.add(barChordObj);
+            int[] chord = barChordObj.toTriadArray();
+            int[] extChord = barChordObj.toExtendedArray();
+            BarChordInfo chordInfo = new BarChordInfo();
+            chordInfo.bar = b + 1;
+            chordInfo.pitchClasses = List.of(chord[0], chord[1], chord[2]);
+            chordInfo.noteNames = List.of(pcToName(chord[0]), pcToName(chord[1]), pcToName(chord[2]));
+            List<Integer> extPcs = new ArrayList<>(extChord.length);
+            List<String> extNames = new ArrayList<>(extChord.length);
+            for (int pc : extChord) {
+                extPcs.add(pc);
+                extNames.add(pcToName(pc));
+            }
+            chordInfo.extendedPitchClasses = Collections.unmodifiableList(extPcs);
+            chordInfo.extendedNoteNames = Collections.unmodifiableList(extNames);
+            chordInfo.chordSymbol = barChordObj.symbol;
+            chordInfo.romanNumeral = barChordObj.romanNumeral;
+            chordInfo.quality = barChordObj.quality.name();
+            chordInfo.chordLabel = barChordObj.symbol + " (" + barChordObj.romanNumeral + ": "
+                + String.join("-", chordInfo.extendedNoteNames) + ")";
+            data.chords.add(chordInfo);
+        }
 
         double secondsPerBeat = 60.0 / config.bpm;
         double secondsPerTick = secondsPerBeat / PPQ;
 
-        StringsMode stringsMode = parseEnumOrDefault(c.stringsMode, StringsMode.OCTAVE_DOUBLE);
-        CelloMode celloMode = parseEnumOrDefault(c.celloMode, CelloMode.SUSTAINED_COUNTER);
-        PadMode padMode = parseEnumOrDefault(c.padMode, PadMode.CLOSE_TRIAD);
-        BassMode bassMode = parseEnumOrDefault(c.bassMode, BassMode.PEDAL_WHOLE);
-
-        long barStart = 0;
-        int soundingCount = 0;
-        long barDuration = 4L * PPQ;
-
-        for (int b = 0; b < c.bars.size(); b++) {
-            List<NoteEvent> bar = c.bars.get(b);
-            int[] chord = chordForBar(c, b);
-            int[] nextChord = chordForBar(c, Math.min(b + 1, c.bars.size() - 1));
-            long t = barStart;
-
-            for (NoteEvent e : bar) {
-                long dur = e.eighths * (long) EIGHTH;
-                long pianoDur = e.pitch >= 0 ? Math.max(60, dur - 18) : dur;
-
-                data.notes.add(createTrackNote(
-                    "piano", 0, 0, b + 1, e.pitch, e.velocity,
-                    t, pianoDur, e.eighths, secondsPerTick
-                ));
-                if (e.pitch >= 0) {
-                    soundingCount++;
-                }
-
-                if (e.pitch >= 0 && config.addStrings && b >= c.stringsEntryBar && stringsMode != StringsMode.SUSTAINED_SWELL) {
-                    int stringPitch;
-                    if (stringsMode == StringsMode.UPPER_HARMONY) {
-                        stringPitch = fitOctaveInRange(chooseUpperHarmonyPc(e.pitch, chord), 60, 91);
-                    } else {
-                        stringPitch = fitOctaveInRange(e.pitch, 60, 91, e.pitch + 12);
-                    }
-                    int stringVel = clamp(e.velocity - 28, 35, 78);
-                    long stringDur = Math.max(80, dur - 25);
-                    data.notes.add(createTrackNote(
-                        "strings", 1, 48, b + 1, stringPitch, stringVel,
-                        t, stringDur, e.eighths, secondsPerTick
-                    ));
-                    soundingCount++;
-                }
-                t += dur;
-            }
-
-            if (config.addStrings && b >= c.stringsEntryBar && stringsMode == StringsMode.SUSTAINED_SWELL) {
-                int s1 = fitOctaveInRange(chord[2], 64, 79);
-                int s2 = fitOctaveInRange(chord[1], 72, 86);
-                int vel = clamp(moodVelocity() - 20, 40, 80);
-                data.notes.add(createTrackNote(
-                    "strings", 1, 48, b + 1, s1, vel,
-                    barStart, barDuration - 35, 8, secondsPerTick
-                ));
-                data.notes.add(createTrackNote(
-                    "strings", 1, 48, b + 1, s2, vel - 4,
-                    barStart, barDuration - 35, 8, secondsPerTick
-                ));
-                soundingCount += 2;
-            }
-
-            BarChordInfo chordInfo = new BarChordInfo();
-            chordInfo.bar = b + 1;
-            chordInfo.pitchClasses = List.of(chord[0], chord[1], chord[2]);
-            chordInfo.noteNames = List.of(
-                NOTE_NAMES_SHARP[Math.floorMod(chord[0], 12)],
-                NOTE_NAMES_SHARP[Math.floorMod(chord[1], 12)],
-                NOTE_NAMES_SHARP[Math.floorMod(chord[2], 12)]
-            );
-            chordInfo.chordLabel = String.join("-", chordInfo.noteNames);
-            data.chords.add(chordInfo);
-
-            if (config.addPads) {
-                soundingCount += emitPadNotes(data, b, barStart, barDuration, chord, padMode, secondsPerTick);
-            }
-
-            if (config.addBass) {
-                soundingCount += emitBassNotes(data, b, barStart, barDuration, chord, nextChord, bassMode, secondsPerTick);
-            }
-
-            if (config.addCello) {
-                soundingCount += emitCelloNotes(data, b, barStart, barDuration, chord, celloMode, secondsPerTick);
-            }
-
-            barStart += barDuration;
-        }
-
-        data.totalNotes = soundingCount;
-        data.totalBeats = c.bars.size() * 4.0;
-        data.durationSeconds = round4(barStart * secondsPerTick);
+        OrchestrationIntelligenceEngine.populateArrangement(
+            data, c, barChords, sections, pitchClasses, config, pcToName(tonic), moodVelocity(), secondsPerTick
+        );
+        data.variationLabel = CompositionIdentityAnalyzer.deriveVariationLabel(c);
+        data.variationSummary = CompositionIdentityAnalyzer.deriveVariationSummary(c, data, config);
         return data;
     }
 
-    private int emitPadNotes(
-            ArrangementData data, int b, long barStart, long barDuration,
-            int[] chord, PadMode mode, double secondsPerTick) {
-        int added = 0;
-        if (mode == PadMode.OPEN_SPREAD) {
-            int pRoot = fitOctaveInRange(chord[0], 48, 59);
-            int pFifth = fitOctaveInRange(chord[2], 55, 67);
-            int pThird = fitOctaveInRange(chord[1], 60, 71);
-            for (int p : new int[]{pRoot, pFifth, pThird}) {
-                data.notes.add(createTrackNote("pad", 3, 89, b + 1, p, 42, barStart, barDuration - 40, 8, secondsPerTick));
-                added++;
-            }
-        } else if (mode == PadMode.HALF_BAR_SWELL) {
-            long halfDur = barDuration / 2;
-            for (int half = 0; half < 2; half++) {
-                long start = barStart + half * halfDur;
-                int vel = half == 0 ? 40 : 45;
-                for (int pc : chord) {
-                    int p = fitOctaveInRange(pc, 48 + (half * 12 % 12), 64);
-                    data.notes.add(createTrackNote("pad", 3, 89, b + 1, p, vel, start, halfDur - 30, 4, secondsPerTick));
-                    added++;
-                }
-            }
-        } else {
-            for (int pc : chord) {
-                int p = fitOctaveInRange(pc, 48, 63);
-                data.notes.add(createTrackNote("pad", 3, 89, b + 1, p, 42, barStart, barDuration - 40, 8, secondsPerTick));
-                added++;
-            }
+    /**
+     * Exposes immutable per-bar orchestration contexts for inspection and independent verification.
+     */
+    public List<OrchestrationIntelligenceEngine.BarOrchestrationState> buildBarStatesForComposition(Composition c) {
+        List<SectionArcInfo> sections = (c.sections != null && !c.sections.isEmpty())
+            ? copySections(c.sections)
+            : buildSectionsForComposition(c.bars.size());
+        List<DiatonicChord> barChords = new ArrayList<>(c.bars.size());
+        for (int b = 0; b < c.bars.size(); b++) {
+            barChords.add(chordInfoForBar(c, b));
         }
-        return added;
+        double secondsPerTick = (60.0 / config.bpm) / PPQ;
+        return OrchestrationIntelligenceEngine.prepareBarStates(
+            c, barChords, sections, pitchClasses, config, pcToName(tonic), moodVelocity(), secondsPerTick
+        );
     }
 
-    private int emitBassNotes(
-            ArrangementData data, int b, long barStart, long barDuration,
-            int[] chord, int[] nextChord, BassMode mode, double secondsPerTick) {
-        if (mode == BassMode.ROOT_FIFTH_PULSE) {
-            long halfDur = barDuration / 2;
-            int root = fitOctaveInRange(chord[0], 36, 47);
-            int fifth = fitOctaveInRange(chord[2], 36, 51);
-            data.notes.add(createTrackNote("bass", 4, 43, b + 1, root, 66, barStart, halfDur - 30, 4, secondsPerTick));
-            data.notes.add(createTrackNote("bass", 4, 43, b + 1, fifth, 58, barStart + halfDur, halfDur - 30, 4, secondsPerTick));
-            return 2;
+    private List<SectionArcInfo> copySections(List<SectionArcInfo> src) {
+        List<SectionArcInfo> list = new ArrayList<>(src.size());
+        for (SectionArcInfo s : src) {
+            SectionArcInfo copy = new SectionArcInfo();
+            copy.sectionName = s.sectionName;
+            copy.role = s.role;
+            copy.startBar = s.startBar;
+            copy.endBar = s.endBar;
+            copy.targetEnergy = s.targetEnergy;
+            copy.dynamicMarking = s.dynamicMarking;
+            copy.activeTracks = new ArrayList<>();
+            list.add(copy);
         }
-        if (mode == BassMode.CADENTIAL_WALK) {
-            long beat3Ticks = 3L * PPQ;
-            long beat1Ticks = PPQ;
-            int root = fitOctaveInRange(chord[0], 36, 47);
-            int approachPc = nextChord[2];
-            int approach = fitOctaveInRange(approachPc, 36, 50);
-            data.notes.add(createTrackNote("bass", 4, 43, b + 1, root, 66, barStart, beat3Ticks - 25, 6, secondsPerTick));
-            data.notes.add(createTrackNote("bass", 4, 43, b + 1, approach, 56, barStart + beat3Ticks, beat1Ticks - 25, 2, secondsPerTick));
-            return 2;
-        }
-        int bassPitch = fitOctaveInRange(chord[0], 36, 47);
-        data.notes.add(createTrackNote("bass", 4, 43, b + 1, bassPitch, 65, barStart, barDuration - 35, 8, secondsPerTick));
-        return 1;
-    }
-
-    private int emitCelloNotes(
-            ArrangementData data, int b, long barStart, long barDuration,
-            int[] chord, CelloMode mode, double secondsPerTick) {
-        if (mode == CelloMode.TWO_BEAT_COUNTER) {
-            long halfDur = barDuration / 2;
-            int p1 = fitOctaveInRange(chord[(b + 1) % 3], 48, 60);
-            int p2 = fitOctaveInRange(chord[(b + 2) % 3], 48, 62);
-            data.notes.add(createTrackNote("cello", 2, 42, b + 1, p1, 52, barStart, halfDur - 30, 4, secondsPerTick));
-            data.notes.add(createTrackNote("cello", 2, 42, b + 1, p2, 50, barStart + halfDur, halfDur - 30, 4, secondsPerTick));
-            return 2;
-        }
-        if (mode == CelloMode.LYRICAL_STEP) {
-            long halfDur = 2L * PPQ;
-            long qDur = PPQ;
-            int p1 = fitOctaveInRange(chord[1], 48, 60);
-            int p2 = fitOctaveInRange(chord[2], 48, 63);
-            int p3 = fitOctaveInRange(chord[0], 48, 60);
-            data.notes.add(createTrackNote("cello", 2, 42, b + 1, p1, 53, barStart, halfDur - 25, 4, secondsPerTick));
-            data.notes.add(createTrackNote("cello", 2, 42, b + 1, p2, 49, barStart + halfDur, qDur - 20, 2, secondsPerTick));
-            data.notes.add(createTrackNote("cello", 2, 42, b + 1, p3, 51, barStart + halfDur + qDur, qDur - 20, 2, secondsPerTick));
-            return 3;
-        }
-        int celloPc = chord[(b + 1) % chord.length];
-        int celloPitch = fitOctaveInRange(celloPc, 48, 59);
-        data.notes.add(createTrackNote("cello", 2, 42, b + 1, celloPitch, 52, barStart, barDuration - 35, 8, secondsPerTick));
-        return 1;
-    }
-
-    private int chooseUpperHarmonyPc(int leadPitch, int[] chord) {
-        int leadPc = Math.floorMod(leadPitch, 12);
-        for (int pc : chord) {
-            if (pc != leadPc) return pc;
-        }
-        return chord[0];
-    }
-
-    private TrackNoteInfo createTrackNote(
-            String track, int channel, int program, int bar,
-            int pitch, int velocity, long startTick, long durationTick,
-            int eighths, double secondsPerTick) {
-        TrackNoteInfo info = new TrackNoteInfo();
-        info.track = track;
-        info.channel = channel;
-        info.program = program;
-        info.bar = bar;
-        info.pitch = pitch;
-        info.noteName = pitch < 0 ? "Rest" : midiToNoteName(pitch);
-        info.velocity = velocity;
-        info.startTick = startTick;
-        info.durationTick = durationTick;
-        info.startBeat = round4((double) startTick / PPQ);
-        info.durationBeats = round4((double) durationTick / PPQ);
-        info.startSeconds = round4(startTick * secondsPerTick);
-        info.durationSeconds = round4(durationTick * secondsPerTick);
-        info.eighths = eighths;
-        return info;
+        return list;
     }
 
     // ---------------- MIDI ARRANGEMENT ----------------
@@ -997,6 +2147,20 @@ public class CinematicEngineCore {
             "pad", pad,
             "bass", bass
         );
+
+        if (arrangement != null && arrangement.expressionEvents != null) {
+            for (ExpressionEvent evt : arrangement.expressionEvents) {
+                if ("strings".equals(evt.track) && !config.addStrings) continue;
+                if ("cello".equals(evt.track) && !config.addCello) continue;
+                if ("pad".equals(evt.track) && !config.addPads) continue;
+                if ("bass".equals(evt.track) && !config.addBass) continue;
+
+                Track target = trackMap.get(evt.track);
+                if (target != null) {
+                    addControlChange(target, evt.channel, evt.controller, evt.value, evt.tick);
+                }
+            }
+        }
 
         if (arrangement != null && arrangement.notes != null) {
             for (TrackNoteInfo note : arrangement.notes) {
@@ -1034,6 +2198,12 @@ public class CinematicEngineCore {
         ShortMessage pc = new ShortMessage();
         pc.setMessage(ShortMessage.PROGRAM_CHANGE, channel, program, 0);
         track.add(new MidiEvent(pc, 0));
+    }
+
+    private void addControlChange(Track track, int channel, int controller, int value, long tick) throws Exception {
+        ShortMessage cc = new ShortMessage();
+        cc.setMessage(ShortMessage.CONTROL_CHANGE, channel, clamp(controller, 0, 127), clamp(value, 0, 127));
+        track.add(new MidiEvent(cc, Math.max(0, tick)));
     }
 
     private void addNote(Track track, int channel, int pitch, int velocity,
@@ -1173,7 +2343,6 @@ public class CinematicEngineCore {
             }
         }
         if (best >= 0) return best;
-        // Fallback: preserve pitch class even if outside tight window
         int base = 48 + pc;
         while (base < minMidi && base + 12 <= 127) base += 12;
         while (base > maxMidi && base - 12 >= 0) base -= 12;
@@ -1259,8 +2428,13 @@ public class CinematicEngineCore {
          .append(config.addCello ? 'C' : '-')
          .append(config.addPads ? 'P' : '-')
          .append(config.addBass ? 'B' : '-')
+         .append('|').append(c.archetype)
          .append('|').append(c.progressionIndex)
-         .append(':').append(c.stringsMode).append('@').append(c.stringsEntryBar)
+         .append(':').append(c.barChordDegrees);
+        if (c.barChordQualities != null && !c.barChordQualities.isEmpty()) {
+            s.append(':').append(c.barChordQualities);
+        }
+        s.append(':').append(c.stringsMode).append('@').append(c.stringsEntryBar)
          .append(':').append(c.celloMode)
          .append(':').append(c.padMode)
          .append(':').append(c.bassMode)
@@ -1296,6 +2470,10 @@ public class CinematicEngineCore {
         int pc = Math.floorMod(midi, 12);
         int octave = midi / 12 - 1;
         return NOTE_NAMES_SHARP[pc] + octave;
+    }
+
+    private static int mod12(int val) {
+        return Math.floorMod(val, 12);
     }
 
     private static <E extends Enum<E>> E parseEnumOrDefault(String value, E fallback) {

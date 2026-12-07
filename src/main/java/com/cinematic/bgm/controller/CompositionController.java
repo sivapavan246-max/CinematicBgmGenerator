@@ -72,8 +72,16 @@ public class CompositionController {
 
     @GetMapping
     public ResponseEntity<List<CompositionSummary>> history(
-            @AuthenticationPrincipal AuthenticatedUser user) {
-        return ResponseEntity.ok(compositionService.listUserHistory(user.id()));
+            @AuthenticationPrincipal AuthenticatedUser user,
+            @RequestParam(name = "filter", required = false, defaultValue = "ALL") String filter) {
+        return ResponseEntity.ok(compositionService.listUserHistory(user.id(), filter));
+    }
+
+    @GetMapping("/compare")
+    public ResponseEntity<ComparisonReportResponse> compare(
+            @AuthenticationPrincipal AuthenticatedUser user,
+            @RequestParam(name = "ids") List<Long> ids) {
+        return ResponseEntity.ok(compositionService.compareCompositions(user.id(), ids));
     }
 
     @GetMapping("/{id}")
@@ -81,6 +89,33 @@ public class CompositionController {
             @AuthenticationPrincipal AuthenticatedUser user,
             @PathVariable Long id) {
         return ResponseEntity.ok(compositionService.getCompositionDetail(id, user.id()));
+    }
+
+    @PatchMapping("/{id}/favourite")
+    public ResponseEntity<CompositionSummary> toggleFavourite(
+            @AuthenticationPrincipal AuthenticatedUser user,
+            @PathVariable Long id,
+            @RequestBody(required = false) SelectionToggleRequest request) {
+        Boolean value = request != null ? request.value() : null;
+        return ResponseEntity.ok(compositionService.setFavourite(id, user.id(), value));
+    }
+
+    @PatchMapping("/{id}/select")
+    public ResponseEntity<CompositionSummary> selectCandidate(
+            @AuthenticationPrincipal AuthenticatedUser user,
+            @PathVariable Long id,
+            @RequestBody(required = false) SelectionToggleRequest request) {
+        Boolean value = request != null ? request.value() : Boolean.TRUE;
+        return ResponseEntity.ok(compositionService.selectComposition(id, user.id(), value));
+    }
+
+    @PostMapping("/{id}/refine")
+    public ResponseEntity<GenerateResponse> refine(
+            @AuthenticationPrincipal AuthenticatedUser user,
+            @PathVariable Long id,
+            @Valid @RequestBody(required = false) RefineRequest request) {
+        RefineRequest safeReq = request != null ? request : new RefineRequest(null, "SUBTLE_VARIATION", 0, 0, null, null, null, null, null, 1, null);
+        return ResponseEntity.status(HttpStatus.CREATED).body(compositionService.refineComposition(id, user.id(), safeReq));
     }
 
     @GetMapping("/{id}/midi")

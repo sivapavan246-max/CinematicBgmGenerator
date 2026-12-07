@@ -49,6 +49,8 @@ class CinematicEngineCoreTests {
         assertTrue(arrangement.notes.stream().anyMatch(n -> n.track.equals("cello")));
         assertTrue(arrangement.notes.stream().anyMatch(n -> n.track.equals("pad")));
         assertTrue(arrangement.notes.stream().anyMatch(n -> n.track.equals("bass")));
+        assertEquals("C", arrangement.tonicNoteName);
+        assertEquals("Major Hexatonic", arrangement.scaleName);
 
         byte[] midiBytes = engine.writeMidiToBytes(c);
         Sequence seq = MidiSystem.getSequence(new ByteArrayInputStream(midiBytes));
@@ -58,6 +60,198 @@ class CinematicEngineCoreTests {
         assertTrue(xml.contains("<score-partwise version=\"4.0\">"));
         assertTrue(xml.contains("<work-title>Cinematic_00001</work-title>"));
         assertTrue(xml.contains("<measure number=\"8\">"));
+    }
+
+    @Test
+    void supportsAllScalePresetsWithCorrectTonicDiatonicChordsAndResolution() {
+        record PresetExpectation(
+            String name,
+            String notes,
+            int expectedTonicPc,
+            ScaleType expectedScale,
+            String expectedTonicSymbol,
+            ChordQuality expectedTonicQuality,
+            Map<String, ChordQuality> expectedDegreeChords
+        ) {}
+
+        List<PresetExpectation> presets = List.of(
+            new PresetExpectation(
+                "Engine Default",
+                "C D E G A B C D E G A B",
+                0,
+                ScaleType.MAJOR_HEXATONIC,
+                "C",
+                ChordQuality.MAJOR,
+                Map.of("C", ChordQuality.MAJOR, "Dsus4", ChordQuality.SUS4, "Em", ChordQuality.MINOR, "G", ChordQuality.MAJOR, "Am", ChordQuality.MINOR)
+            ),
+            new PresetExpectation(
+                "A Minor",
+                "A B C D E F G A B C D E",
+                9,
+                ScaleType.NATURAL_MINOR,
+                "Am",
+                ChordQuality.MINOR,
+                Map.of("Am", ChordQuality.MINOR, "Bdim", ChordQuality.DIMINISHED, "C", ChordQuality.MAJOR, "Dm", ChordQuality.MINOR, "Em", ChordQuality.MINOR, "F", ChordQuality.MAJOR, "G", ChordQuality.MAJOR)
+            ),
+            new PresetExpectation(
+                "D Dorian",
+                "D E F G A B C D E F G A",
+                2,
+                ScaleType.DORIAN,
+                "Dm",
+                ChordQuality.MINOR,
+                Map.of("Dm", ChordQuality.MINOR, "Em", ChordQuality.MINOR, "F", ChordQuality.MAJOR, "G", ChordQuality.MAJOR, "Am", ChordQuality.MINOR, "Bdim", ChordQuality.DIMINISHED, "C", ChordQuality.MAJOR)
+            ),
+            new PresetExpectation(
+                "C# Phrygian",
+                "C# D E F# G# A B C# D E F# G#",
+                1,
+                ScaleType.PHRYGIAN,
+                "C#m",
+                ChordQuality.MINOR,
+                Map.of("C#m", ChordQuality.MINOR, "D", ChordQuality.MAJOR, "E", ChordQuality.MAJOR, "F#m", ChordQuality.MINOR, "G#dim", ChordQuality.DIMINISHED, "A", ChordQuality.MAJOR, "Bm", ChordQuality.MINOR)
+            ),
+            new PresetExpectation(
+                "F Lydian",
+                "F G A B C D E F G A B C",
+                5,
+                ScaleType.LYDIAN,
+                "F",
+                ChordQuality.MAJOR,
+                Map.of("F", ChordQuality.MAJOR, "G", ChordQuality.MAJOR, "Am", ChordQuality.MINOR, "Bdim", ChordQuality.DIMINISHED, "C", ChordQuality.MAJOR, "Dm", ChordQuality.MINOR, "Em", ChordQuality.MINOR)
+            )
+        );
+
+        for (PresetExpectation preset : presets) {
+            EngineConfig config = new EngineConfig();
+            config.notes = preset.notes().split("\\s+");
+            config.bpm = 84;
+            config.mood = "EMOTIONAL";
+            config.melodiesToGenerate = 20;
+            config.bars = 8;
+            config.motifEnabled = true;
+            config.motifLength = 4;
+            config.motifVariation = 2;
+
+            CinematicEngineCore engine = new CinematicEngineCore(config);
+            assertEquals(preset.expectedTonicPc(), engine.getTonic(), preset.name() + " tonic");
+            assertEquals(preset.expectedScale(), engine.getScaleType(), preset.name() + " scale type");
+
+            DiatonicChord[] chords = engine.getScaleChords();
+            assertEquals(preset.expectedTonicSymbol(), chords[0].symbol, preset.name() + " tonic chord symbol");
+            assertEquals(preset.expectedTonicQuality(), chords[0].quality, preset.name() + " tonic chord quality");
+
+            Map<String, ChordQuality> actualMap = new HashMap<>();
+            for (DiatonicChord ch : chords) {
+                actualMap.put(ch.symbol, ch.quality);
+            }
+            preset.expectedDegreeChords().forEach((sym, qual) -> {
+                assertTrue(actualMap.containsKey(sym), preset.name() + " missing chord " + sym + " (got " + actualMap.keySet() + ")");
+                assertEquals(qual, actualMap.get(sym), preset.name() + " quality mismatch for " + sym);
+            });
+
+            BatchResult batch = engine.generateBatch(Set.of());
+            assertEquals(20, batch.created, preset.name() + " should generate 20 unique compositions");
+            assertFalse(batch.exhausted);
+
+            Set<String> progressionPatterns = new HashSet<>();
+            for (Composition comp : batch.compositions) {
+                ArrangementData arr = engine.buildArrangementData(comp);
+                assertEquals(8, arr.chords.size());
+
+                // Final bar must resolve to the tonic chord and tonic melody pitch
+                BarChordInfo finalChord = arr.chords.get(arr.chords.size() - 1);
+                assertEquals(preset.expectedTonicSymbol(), finalChord.chordSymbol,
+                    preset.name() + " final chord must resolve to tonic");
+                assertEquals(preset.expectedTonicPc(), finalChord.pitchClasses.get(0));
+
+                List<NoteEvent> lastBar = comp.bars.get(comp.bars.size() - 1);
+                NoteEvent finalNote = lastBar.get(lastBar.size() - 1);
+                assertEquals(preset.expectedTonicPc(), Math.floorMod(finalNote.pitch, 12),
+                    preset.name() + " final melody note must resolve to tonic");
+
+                // Final bass note must also resolve to tonic root
+                List<TrackNoteInfo> finalBass = arr.notes.stream()
+                    .filter(n -> "bass".equals(n.track) && n.bar == 8)
+                    .toList();
+                assertFalse(finalBass.isEmpty());
+                assertEquals(preset.expectedTonicPc(), Math.floorMod(finalBass.get(finalBass.size() - 1).pitch, 12),
+                    preset.name() + " final bass must resolve to tonic");
+
+                StringBuilder progSig = new StringBuilder();
+                for (BarChordInfo bc : arr.chords) {
+                    progSig.append(bc.chordSymbol).append('-');
+                }
+                progressionPatterns.add(progSig.toString());
+
+                // Verify smooth voice leading on pad chords between consecutive bars
+                verifySmoothPadVoiceLeading(arr, 8, preset.name(), comp.padMode);
+            }
+
+            assertTrue(progressionPatterns.size() >= 3,
+                preset.name() + " should generate varied harmonic progressions across 20 compositions");
+        }
+    }
+
+    @Test
+    void recognizesHarmonicMinorAugmentedAndDiminishedChords() {
+        EngineConfig config = new EngineConfig();
+        config.notes = new String[]{"A", "B", "C", "D", "E", "F", "G#", "A", "B", "C", "D", "E"};
+        config.melodiesToGenerate = 5;
+        config.bars = 8;
+
+        CinematicEngineCore engine = new CinematicEngineCore(config);
+        assertEquals(9, engine.getTonic());
+        assertEquals(ScaleType.HARMONIC_MINOR, engine.getScaleType());
+
+        Map<String, ChordQuality> bySymbol = new HashMap<>();
+        for (DiatonicChord ch : engine.getScaleChords()) {
+            bySymbol.put(ch.symbol, ch.quality);
+        }
+        assertEquals(ChordQuality.MINOR, bySymbol.get("Am"));
+        assertEquals(ChordQuality.DIMINISHED, bySymbol.get("Bdim"));
+        assertEquals(ChordQuality.AUGMENTED, bySymbol.get("Caug"));
+        assertEquals(ChordQuality.MAJOR, bySymbol.get("E"));
+        assertEquals(ChordQuality.DIMINISHED, bySymbol.get("G#dim"));
+
+        BatchResult batch = engine.generateBatch(Set.of());
+        assertEquals(5, batch.created);
+        for (Composition comp : batch.compositions) {
+            ArrangementData arr = engine.buildArrangementData(comp);
+            assertEquals("Am", arr.chords.get(arr.chords.size() - 1).chordSymbol);
+        }
+    }
+
+    private void verifySmoothPadVoiceLeading(ArrangementData arr, int bars, String presetName, String padMode) {
+        List<List<Integer>> padPerBar = new ArrayList<>();
+        for (int b = 1; b <= bars; b++) {
+            final int barNum = b;
+            List<Integer> voices = arr.notes.stream()
+                .filter(n -> "pad".equals(n.track) && n.bar == barNum && n.startBeat == (barNum - 1) * 4.0)
+                .map(n -> n.pitch)
+                .sorted()
+                .toList();
+            assertEquals(3, voices.size(), "Pad should voice 3 notes at bar " + barNum);
+            padPerBar.add(voices);
+        }
+        for (int i = 1; i < padPerBar.size(); i++) {
+            List<Integer> prev = padPerBar.get(i - 1);
+            List<Integer> curr = padPerBar.get(i);
+            int totalMotion = Math.abs(curr.get(0) - prev.get(0))
+                + Math.abs(curr.get(1) - prev.get(1))
+                + Math.abs(curr.get(2) - prev.get(2));
+            int maxSingleVoiceJump = Math.max(
+                Math.abs(curr.get(0) - prev.get(0)),
+                Math.max(Math.abs(curr.get(1) - prev.get(1)), Math.abs(curr.get(2) - prev.get(2)))
+            );
+            String diag = presetName + " (" + padMode + ") "
+                + arr.chords.get(i - 1).chordSymbol + prev + " -> "
+                + arr.chords.get(i).chordSymbol + curr;
+            assertTrue(totalMotion <= 15,
+                "Pad voice leading motion between bar " + i + " and " + (i + 1) + " should be smooth, was " + totalMotion + " [" + diag + "]");
+            assertTrue(maxSingleVoiceJump <= 8,
+                "Pad individual voice leap between bar " + i + " and " + (i + 1) + " should be <= 8 semitones, was " + maxSingleVoiceJump + " [" + diag + "]");
+        }
     }
 
     @Test
@@ -105,7 +299,6 @@ class CinematicEngineCoreTests {
                 assertEquals(8, c.bars.size());
                 assertEquals(4, c.motif.size());
 
-                // Verify rhythmic sum per bar == 8 eighths and ending resolves on tonic
                 StringBuilder rSig = new StringBuilder();
                 for (int b = 0; b < c.bars.size(); b++) {
                     List<NoteEvent> bar = c.bars.get(b);
@@ -129,6 +322,9 @@ class CinematicEngineCoreTests {
                 ArrangementData arr = engine.buildArrangementData(c);
                 assertEquals(32.0, arr.totalBeats, 0.001);
                 assertEquals(20.0, arr.durationSeconds, 0.01);
+                assertEquals("Dorian", arr.scaleName);
+                assertEquals("D", arr.tonicNoteName);
+                assertEquals("Dm", arr.chords.get(arr.chords.size() - 1).chordSymbol);
                 assertTrue(arr.notes.stream().anyMatch(n -> "piano".equals(n.track)));
                 assertTrue(arr.notes.stream().anyMatch(n -> "strings".equals(n.track)));
                 assertFalse(arr.notes.stream().anyMatch(n -> "cello".equals(n.track)), "Disabled cello track must have 0 notes");
@@ -145,7 +341,6 @@ class CinematicEngineCoreTests {
                 progressionIndices.add(c.progressionIndex);
                 orchProfiles.add(c.stringsMode + "|" + c.padMode + "|" + c.bassMode);
 
-                // Verify MIDI export honors disabled track (channel 2 = cello has no NOTE_ON)
                 byte[] midiBytes = engine.writeMidiToBytes(c);
                 Sequence seq = MidiSystem.getSequence(new ByteArrayInputStream(midiBytes));
                 assertEquals(5, seq.getTracks().length);

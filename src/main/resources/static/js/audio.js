@@ -182,11 +182,19 @@ export class CinematicAudioEngine {
         this.stopTickLoop();
         if (this.initialized && typeof Tone !== 'undefined') {
             Tone.Transport.stop();
+            Tone.Transport.cancel(0);
+            this.scheduledIds = [];
             Tone.Transport.seconds = 0;
             this.releaseAllVoices();
         }
         this.setState('STOPPED');
         this.onTick(0, this.durationSeconds, []);
+    }
+
+    async switchAndPlay(composition) {
+        this.stop();
+        this.loadComposition(composition);
+        await this.play();
     }
 
     async seek(seconds) {
